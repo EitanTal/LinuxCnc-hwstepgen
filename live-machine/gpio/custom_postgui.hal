@@ -1,0 +1,23 @@
+# Include your custom_postgui HAL commands here
+# This file will not be overwritten when you run stepconf again
+
+net spindle-cmd-rpm => pyvcp.spindle-speed
+
+
+# set up the touch plate button
+net cmd-touchplate halui.mdi-command-00 <= pyvcp.touchplate
+
+# Timer #
+net prog-running not.3.in <= halui.program.is-idle
+net cycle-timer time.0.start <= not.3.out
+net cycle-seconds pyvcp.time-seconds <= time.0.seconds
+net cycle-minutes pyvcp.time-minutes <= time.0.minutes
+net cycle-hours pyvcp.time-hours <= time.0.hours
+
+net prog-running => time.1.start
+net cycle-seconds-1 pyvcp.time-seconds-off <= time.1.seconds
+net cycle-minutes-1 pyvcp.time-minutes-off <= time.1.minutes
+net cycle-hours-1 pyvcp.time-hours-off <= time.1.hours
+
+#net timeout-signal => pyvcp.spindle-at-speed-led
+net probe-in => pyvcp.spindle-at-speed-led

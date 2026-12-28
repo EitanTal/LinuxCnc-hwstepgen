@@ -1,0 +1,5 @@
+# Include your custom_postgui HAL commands here
+# This file will not be overwritten when you run stepconf again
+
+net spindle-cmd-rpm => pyvcp.spindle-speed
+net probe-in-not => pyvcp.probe-led

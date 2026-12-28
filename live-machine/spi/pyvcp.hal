@@ -1,0 +1,25 @@
+## SPINDLE
+net spindle-cmd-rpm => pyvcp.spindle-speed
+
+## TIME
+loadrt time count=2
+loadrt not
+addf time.0 servo-thread
+addf time.1 servo-thread
+addf not.0 servo-thread
+net prog-running halui.program.is-idle => not.0.in
+net cycle-timer time.0.start <= not.0.out
+net cycle-seconds pyvcp.time-seconds <= time.0.seconds
+net cycle-minutes pyvcp.time-minutes <= time.0.minutes
+net cycle-hours pyvcp.time-hours <= time.0.hours
+
+## auto TIMEOUT after 200 seconds
+loadrt constant
+addf constant.0 servo-thread
+loadrt conv_s32_float count=2
+setp constant.0.value 60
+addf conv-s32-float.0 servo-thread
+addf conv-s32-float.1 servo-thread
+#constant.0.out
+net prog-running time.1.start
+net idleseconds pyvcp.idleseconds <= time.1.seconds

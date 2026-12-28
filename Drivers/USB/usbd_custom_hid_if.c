@@ -22,6 +22,7 @@
 #include "usbd_custom_hid_if.h"
 
 /* USER CODE BEGIN INCLUDE */
+#include "usb-link.h"
 
 /* USER CODE END INCLUDE */
 
@@ -63,8 +64,6 @@
 
 /* USER CODE BEGIN PRIVATE_DEFINES */
 
-// ! Code from example
-uint8_t buffer[32];
 /* USER CODE END PRIVATE_DEFINES */
 
 /**
@@ -93,28 +92,18 @@ uint8_t buffer[32];
 __ALIGN_BEGIN static uint8_t CUSTOM_HID_ReportDesc_FS[USBD_CUSTOM_HID_REPORT_DESC_SIZE] __ALIGN_END =
 {
   /* USER CODE BEGIN 0 */
-#if 0
-  // ! Code changes from the example
-	    0x06, 0x00, 0xff,               //Usage Page(Undefined )
-	    0x09, 0x01,                    // USAGE (Undefined)
-	    0xa1, 0x01,                    // COLLECTION (Application)
-	    0x15, 0x00,                    //   LOGICAL_MINIMUM (0)
-	    0x26, 0xff, 0x00,              //   LOGICAL_MAXIMUM (255)
-	    0x75, 0x08,                    //   REPORT_SIZE (8)
-	    0x95, 0x20,                    //   REPORT_COUNT (32) // ! originally 64 in the example
-	    0x09, 0x01,                    //   USAGE (Undefined)
-	    0x81, 0x02,                    //   INPUT (Data,Var,Abs)
-	    0x95, 0x20,                    //   REPORT_COUNT (32)  // ! originally 64 in the example
-	    0x09, 0x01,                    //   USAGE (Undefined)
-	    0x91, 0x02,                    //   OUTPUT (Data,Var,Abs)
-	    0x95, 0x01,                    //   REPORT_COUNT (1)
-	    0x09, 0x01,                    //   USAGE (Undefined)
-	    0xb1, 0x02,                    //   FEATURE (Data,Var,Abs)
-#else
-  // ! Code changes from the example 2
-  0xA1, 0x01,
-
-#endif
+  // One 32-byte report in each direction, raw bytes. Linux exposes this as /dev/hidrawN
+  0x06, 0x00, 0xff,              // USAGE_PAGE (Vendor defined)
+  0x09, 0x01,                    // USAGE (1)
+  0xa1, 0x01,                    // COLLECTION (Application)
+  0x15, 0x00,                    //   LOGICAL_MINIMUM (0)
+  0x26, 0xff, 0x00,              //   LOGICAL_MAXIMUM (255)
+  0x75, 0x08,                    //   REPORT_SIZE (8)
+  0x95, 0x20,                    //   REPORT_COUNT (32)
+  0x09, 0x01,                    //   USAGE (1)
+  0x81, 0x02,                    //   INPUT (Data,Var,Abs)
+  0x09, 0x01,                    //   USAGE (1)
+  0x91, 0x02,                    //   OUTPUT (Data,Var,Abs)
   /* USER CODE END 0 */
   0xC0    /*     END_COLLECTION	             */
 };
@@ -176,6 +165,7 @@ USBD_CUSTOM_HID_ItfTypeDef USBD_CustomHID_fops_FS =
 static int8_t CUSTOM_HID_Init_FS(void)
 {
   /* USER CODE BEGIN 4 */
+  usb_link_reset();
   return (USBD_OK);
   /* USER CODE END 4 */
 }
@@ -201,10 +191,8 @@ static int8_t CUSTOM_HID_DeInit_FS(void)
 static int8_t CUSTOM_HID_OutEvent_FS(uint8_t* state)
 {
   /* USER CODE BEGIN 6 */
-  // ! code from example
-  memcpy(buffer, state, sizeof(buffer));
-  buffer[0]++;
-  USBD_CUSTOM_HID_SendReport(&hUsbDeviceFS, buffer, sizeof(buffer));
+  // We're inside the USB interrupt: only queue the frame. usb_link_poll() replies.
+  usb_link_frame_received(state);
 
   /* Start next USB packet transfer once data processing is completed */
   USBD_CUSTOM_HID_ReceivePacket(&hUsbDeviceFS);

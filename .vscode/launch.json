@@ -1,0 +1,23 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Download and debug",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "openocd",
+            "serverpath": "${userHome}/opt/openocd/bin/openocd",
+            "configFiles": [
+                "interface/stlink.cfg",
+                "target/stm32u5x.cfg"
+            ],
+            "gdbPath": "/usr/bin/gdb-multiarch",
+            "toolchainPrefix": "arm-none-eabi",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/Debug/firmware.elf",
+            "device": "STM32U575RI",
+            "runToEntryPoint": "main",
+            "preLaunchTask": "Build firmware"
+        }
+    ]
+}

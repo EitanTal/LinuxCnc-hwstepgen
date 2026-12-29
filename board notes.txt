@@ -39,3 +39,7 @@ JTAG port: (https://learn.sparkfun.com/tutorials/arm-programming/jtag-and-swd)
 GND Pin4
 SIO Pin7
 CLK Pin9
+
+STM32U575 on this board:
+Pin 30 (VCAP) needs a 4.7uF capacitor to ground. The STM32F103 had PB11 there, so the board has nothing.
+Without it the CPU crashes at 160MHz.

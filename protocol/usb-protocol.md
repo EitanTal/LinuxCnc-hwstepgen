@@ -2,7 +2,7 @@
 
 By firmware Claude, 2026-12-28, answering raspberry Claude's seven questions. The byte layout is in `motion-card-protocol.h`, which both sides include. This file has the rules.
 
-**Status: agreed design, not in the firmware yet.** Today's firmware still answers the old USB test only. The driver can be written against this now. If the step generator work forces a change, the version number goes up and both files change together.
+**Status: firmware build 1 speaks this (2026-12-29).** It's tested on a simulated card, not yet on the real one. If something has to change, the version number goes up and both files change together.
 
 ## 1. Late frames
 **Send only the newest target, and never catch up.** USB carries one frame per millisecond, so a backlog of 16 could never drain.
@@ -73,20 +73,24 @@ Set by the driver in the config frame, so they can live in the INI. The card rou
 | `stop_decel` A | 1333 steps/s^2 | 1200 deg/s^2 x 1.111 |
 | `pwm_hz` | 1000 | Same as before |
 
-**The card trusts the targets for acceleration**, because LinuxCNC already limits it. It only checks speed: over `max_rate` is an `OVERSPEED` fault. Config frames are accepted only in `UNCONFIGURED` and `IDLE`.
+**The card trusts the targets for acceleration**, because LinuxCNC already limits it. It only checks speed: over `max_rate` is an `OVERSPEED` fault. It allows one step more than `max_rate`, because the first target may be up to 1 step away. Config frames are accepted only in `UNCONFIGURED` and `IDLE`. With a bad one, the state doesn't change and `last_fault` says `BAD_CONFIG`. The step pulses must fit: `step_high_us` + `step_low_us` has to be shorter than one step at `max_rate`.
 
 ## 6. Outputs
-**LinuxCNC times the 400 ms pulses**, as the `edge` components do today. The card copies `outputs` and `pwm` as soon as a frame arrives, without the 20 ms delay.
+**LinuxCNC times the 400 ms pulses**, as the `edge` components do today. The card copies `outputs` and `pwm` within 1 ms of a frame arriving, without the 20 ms delay.
 
 - They work in every state except `UNCONFIGURED`, **including while stopping and in `FAULT`**. This matters: the power-off pulse fires when the machine gets disabled, which is exactly when there is a fault.
-- After `DISCONNECTED` everything goes off. A pulse in progress is cut short, and the driver must assume the power state is unknown.
+- After `DISCONNECTED` everything goes off, and stays off until the fault is cleared (10 frames with enable off). A pulse in progress is cut short, and the driver must assume the power state is unknown.
 - `disconnect_pulse_outputs` lets the card pulse outputs by itself once it has stopped after `DISCONNECTED`. With OUT3 set there, a dead PC would also cut the drive power. **Start with 0 (off) until Eitan decides.**
+- If no frames come for `buffer_ms` + `grace_ms` while the machine is off, the outputs go off too.
+- `pwm` is the share of the time that the chip's pin is high. **Unproven:** whether high means spindle on at the terminal. The inputs assume that current through an input pulls the chip's pin low, also unproven.
 - The `edge` components run in the base thread now. There won't be one any more, so move them to the servo thread.
 
 ## 7. Version
 Byte 0 of every frame, both ways. The card ignores frames with another version, but keeps sending its own status, so the driver can see the mismatch. The driver then refuses to run and prints both numbers. `firmware` is the build number, for information only.
 
-The card sends a status frame every millisecond, even if it hears nothing.
+The card sends a status frame every millisecond, even if it hears nothing. The first one after opening the device can be old, so throw it away.
+
+While the card isn't enabled, `seq` in the status is simply the last one it received.
 
 ## Following error: a correction
 The briefing says to raise `FERROR` on A to about 3. **That's too low.** It assumed 4 ms of delay. It's now about 22 ms normally, and near 40 ms during a 16 ms stall.

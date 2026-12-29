@@ -165,7 +165,6 @@ USBD_CUSTOM_HID_ItfTypeDef USBD_CustomHID_fops_FS =
 static int8_t CUSTOM_HID_Init_FS(void)
 {
   /* USER CODE BEGIN 4 */
-  usb_link_reset();
   return (USBD_OK);
   /* USER CODE END 4 */
 }
@@ -191,7 +190,7 @@ static int8_t CUSTOM_HID_DeInit_FS(void)
 static int8_t CUSTOM_HID_OutEvent_FS(uint8_t* state)
 {
   /* USER CODE BEGIN 6 */
-  // We're inside the USB interrupt: only queue the frame. usb_link_poll() replies.
+  // We're inside the USB interrupt: only take the frame. motion_plan() deals with it.
   usb_link_frame_received(state);
 
   /* Start next USB packet transfer once data processing is completed */

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the USB round-trip test. In VSCode: Terminal > Run Task > Test USB link.
+# Tests the card over USB. In VSCode: Terminal > Run Task > Test USB link.
 #
 # Linux only lets root open this kind of USB device by default. The first time, this asks
 # for your password (in a window) to install a rule that lets you open the card.
@@ -22,4 +22,4 @@ if [ -n "$dev" ] && [ ! -w "$dev" ]; then
     sleep 1
     [ -w "$dev" ] || { echo "Still no access. Unplug the card, plug it back in, and run this again."; exit 1; }
 fi
-exec python3 pythons/usb_roundtrip.py "$@"
+exec python3 pythons/test_motion.py "$@"

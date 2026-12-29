@@ -5,6 +5,7 @@ The step, direction and output pins really switch, so the card must not be conne
 machine. After the tests it can keep making signals to look at with a scope (--scope: only that).
 """
 import argparse
+import gc
 import math
 import sys
 import time
@@ -236,10 +237,13 @@ Signals for the scope. Ctrl+C stops them. Ground is the SWD header's GND.
    Spindle PWM  pin 41    1 kHz, high for 250 us
    OUT1..OUT4   pins 37 to 40, on one after the other, 1 second each
 """)
+    card.keep_log = False   # this can run for hours
+    card.clear_log()
     card.switch_off()
     card.configure()
     base = enable(card)
     card.pwm = 16384
+    card.longest_gap = 0
     speeds = (5000, 1000, 1000, 100)
 
     def targets(k):
@@ -251,15 +255,22 @@ Signals for the scope. Ctrl+C stops them. Ground is the SWD header's GND.
         while True:
             card.outputs = 1 << (n % 4)
             card.run(1000, targets)
-            if card.status.state not in ('RUNNING', 'UNDERRUN'):
-                sys.exit(f'The card stopped: {card.status.state}, {card.status.fault}')
+            s = card.status
+            if s.state not in ('RUNNING', 'UNDERRUN'):
+                print(f'{time.strftime("%H:%M:%S")}  The card stopped: {s.state}, {s.fault}. '
+                      f'Longest time this PC sent nothing: {card.longest_gap:.0f} ms')
+                if s.fault != 'DISCONNECTED':
+                    sys.exit(1)
+                print('          Starting the signals again')
+                card.longest_gap = 0
+                base = enable(card)
             n += 1
     except KeyboardInterrupt:
         print()
     finally:
         card.outputs, card.pwm = 0, 0
         card.switch_off()
-        print('Signals are off')
+        print(f'Signals are off. Longest time this PC sent nothing: {card.longest_gap:.0f} ms')
 
 
 def main():
@@ -273,6 +284,9 @@ def main():
         print('This switches the step, direction and output pins.')
         if input('Is the card disconnected from the control box and motors? (y/n) ').strip().lower() not in ('y', 'yes'):
             sys.exit('Disconnect it first, then run this again.')
+    # Python's garbage collector stops everything while it works, and the card needs a frame every
+    # millisecond. Nothing here needs it.
+    gc.disable()
     card = Card(a.device)
     s = card.status
     print(f'\nUsing {card.path}. Firmware build {s.firmware}, protocol version {s.version}, up for {s.uptime_ms / 1000:.0f} s')

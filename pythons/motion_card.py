@@ -68,6 +68,8 @@ class Card:
         self.sent = {}        # seq -> targets as sent
         self.sent_at = {}     # seq -> time
         self.log = []         # every status frame since the last clear_log()
+        self.keep_log = True  # turn off for long runs
+        self.longest_gap = 0  # ms between two frames that we sent, inside one run()
         self.status = None
         self.error = None
         self.outputs = 0
@@ -94,7 +96,8 @@ class Card:
                     continue
                 with self._new:
                     self.status = Status(raw, time.monotonic())
-                    self.log.append(self.status)
+                    if self.keep_log:
+                        self.log.append(self.status)
                     self._new.notify_all()
         except OSError as e:
             self.error = e
@@ -135,6 +138,7 @@ class Card:
         here = [p / ONE for p in self.status.position]
         first = self.seq + 1
         k = 0
+        last_sent = None
         while k < ms:
             now = time.monotonic()
             due = start + k / 1000
@@ -146,7 +150,10 @@ class Card:
             if not (quiet and quiet(k)):
                 t = [signed(round(x * ONE)) for x in (targets(k) if targets else here)]
                 self.sent[self.seq] = t
-                self.sent_at[self.seq] = time.monotonic()
+                sent = self.sent_at[self.seq] = time.monotonic()
+                if last_sent and not quiet:
+                    self.longest_gap = max(self.longest_gap, (sent - last_sent) * 1000)
+                last_sent = sent
                 self._write(MOTION.pack(VERSION, FRAME_MOTION, self.seq, *t, int(enable), self.outputs, self.pwm))
             else:
                 self.sent.pop(self.seq, None)

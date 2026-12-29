@@ -17,6 +17,9 @@
             "executable": "${workspaceFolder}/Debug/firmware.elf",
             "device": "STM32U575RI",
             "runToEntryPoint": "main",
+            "openOCDLaunchCommands": [
+                "stm32u5x.cpu configure -event gdb-detach {resume}"
+            ],
             "preLaunchTask": "Build firmware"
         }
     ]

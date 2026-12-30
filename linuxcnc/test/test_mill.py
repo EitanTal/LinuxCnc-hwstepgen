@@ -1,0 +1,261 @@
+#!/usr/bin/env python2
+"""Runs the whole of LinuxCNC with the mill's configuration. A window opens on the screen.
+
+  test_mill.py         with the simulated card
+  test_mill.py real    with the real card. No motors and no relays!
+
+It uses a temporary copy of claude-mill/, with a pretend e-stop button and a pretend touch plate.
+"""
+from __future__ import print_function
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import linuxcnc
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BUILD = os.path.realpath(HERE + '/../build')
+RTLIB = os.path.realpath(os.path.dirname(subprocess.check_output(['which', 'halcmd']).decode()) + '/../rtlib')
+REAL = sys.argv[1:] == ['real']
+TOUCH_AT = -7.5
+failed = []
+
+TEST_HAL = """
+# pretend e-stop button and touch plate
+unlinkp motioncard.in-1
+sets estop-released 1
+unlinkp motioncard.in-2-not
+loadrt comp
+net zpos-fb => comp.0.in1
+setp comp.0.in0 %s
+net probe-open comp.0.out
+addf comp.0 servo-thread 3
+""" % TOUCH_AT
+
+
+def check(ok, text):
+    print(('   ok    ' if ok else '   FAIL  ') + text)
+    sys.stdout.flush()
+    if not ok:
+        failed.append(text)
+
+
+def halcmd(*a):
+    return subprocess.check_output(['halcmd', '-s'] + list(a), stderr=open(os.devnull, 'w')).decode().strip()
+
+
+def pin(name):
+    v = halcmd('getp', name)
+    return {'TRUE': True, 'FALSE': False}[v] if v in ('TRUE', 'FALSE') else float(v)
+
+
+def until(test, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def make_copy(sim_path):
+    d = tempfile.mkdtemp(prefix='mill-test-')
+    config = d + '/config'
+    shutil.copytree(HERE + '/../claude-mill', config)
+    hal = open(config + '/claude-mill.hal').read()
+    # loadrt only looks in LinuxCNC's own folder. rtapi_app does the same job and takes a path
+    load = 'loadusr -w rtapi_app load %s/motioncard' % os.path.relpath(BUILD, RTLIB)
+    hal, n = re.subn(r'^loadrt motioncard$', load + (' device=sim:' + sim_path if sim_path else ''), hal, flags=re.M)
+    assert n == 1
+    open(config + '/claude-mill.hal', 'w').write(hal)
+    open(config + '/test.hal', 'w').write(TEST_HAL)
+    ini = open(config + '/claude-mill.ini').read()
+    ini = ini.replace('HALFILE = claude-mill.hal\n', 'HALFILE = claude-mill.hal\nHALFILE = test.hal\n', 1)
+    ini = ini.replace('INTRO_TIME = 5', 'INTRO_TIME = 0')
+    open(config + '/claude-mill.ini', 'w').write(ini)
+    return d
+
+
+class Mill:
+    def __init__(self):
+        self.c, self.s, self.e = linuxcnc.command(), linuxcnc.stat(), linuxcnc.error_channel()
+
+    def poll(self):
+        self.s.poll()
+        return self.s
+
+    def on(self):
+        self.c.state(linuxcnc.STATE_ESTOP_RESET)
+        self.c.wait_complete(2)
+        self.c.state(linuxcnc.STATE_ON)
+        self.c.wait_complete(2)
+        return until(lambda: self.poll().task_state == linuxcnc.STATE_ON, 1)
+
+    def off_within(self, seconds):
+        return until(lambda: not pin('motion.motion-enabled') and self.poll().task_state != linuxcnc.STATE_ON, seconds)
+
+    def start(self, code):
+        self.c.mode(linuxcnc.MODE_MDI)
+        self.c.wait_complete(2)
+        if not until(lambda: self.poll().task_mode == linuxcnc.MODE_MDI, 1):
+            print('         LinuxCNC is not in MDI mode, for: ' + code)
+        self.c.mdi(code)
+
+    def mdi(self, code, seconds=15):
+        self.start(code)
+        done = self.c.wait_complete(seconds) == linuxcnc.RCS_DONE
+        message = self.e.poll()
+        if message:
+            print('         LinuxCNC says: %s (after %s)' % (message[1], code))
+        return done
+
+    def at(self, *position):
+        return until(lambda: all(abs(a - b) < 0.002 for a, b in zip(self.poll().joint_actual_position, position)), 0.5)
+
+
+def tests(m, sim, log):
+    print('1. Starting')
+    check(until(lambda: pin('motioncard.ready') and pin('iocontrol.0.emc-enable-in'), 5), 'card ready, e-stop chain closed')
+    check(until(lambda: subprocess.call('halcmd -s show pin pyvcp.position-lost-led | grep -q pyvcp', shell=True) == 0, 10), 'the panel is there')
+    time.sleep(1)
+    check(m.on(), 'machine on')
+    check(pin('hal_pi_gpio.pin-38-out') and not pin('hal_pi_gpio.pin-40-out'), 'pulse on the power-on relay')
+    time.sleep(0.5)
+    check(not pin('hal_pi_gpio.pin-38-out'), 'and it ends')
+
+    print('2. Moves')
+    m.c.mode(linuxcnc.MODE_MANUAL)
+    m.c.wait_complete(2)
+    m.c.teleop_enable(0)
+    m.c.wait_complete(2)
+    for j in range(4):
+        m.c.home(j)
+        until(lambda: m.poll().homed[j], 2)
+    check(all(m.poll().homed[:4]), 'homed where it stands')
+    time.sleep(1)       # the AXIS window changes modes by itself when everything is homed
+    check(m.mdi('G21 G90 G0 X30 Y-20 Z5 A180') and m.at(30, -20, 5, 180), 'G0 X30 Y-20 Z5 A180')
+    check(m.mdi('G2 X30 Y-20 I-10 J0 F1400') and m.at(30, -20, 5, 180), 'a full circle at F1400')
+    check(m.mdi('G0 X0 Y0 Z0 A0') and m.at(0, 0, 0, 0), 'and back')
+    worst = [m.poll().joint[j]['ferror_highmark'] for j in range(4)]
+    check(all(w < l * 0.5 for w, l in zip(worst, (4, 4, 4, 50))), 'largest following error: X %.2f Y %.2f Z %.2f mm, A %.1f deg' % tuple(worst))
+
+    print('3. Spindle')
+    m.mdi('M3 S12000')
+    time.sleep(0.2)
+    good = pin('motioncard.out-1') and pin('motioncard.pwm') == 12000
+    if sim:
+        good = good and abs(sim.pins()['pwm'] - 32768) < 2 and sim.pins()['outputs'] == 1
+    check(good, 'M3 S12000: OUT1 on, PWM 50%')
+    m.mdi('M5')
+    time.sleep(0.2)
+    check(not pin('motioncard.out-1') and pin('motioncard.pwm') == 0, 'M5: both off')
+
+    print('4. Touch plate')
+    done = m.mdi('O <touch_plate_z> CALL', 40)
+    z0 = m.poll().g5x_offset[2] + m.s.g92_offset[2]
+    error = z0 - (TOUCH_AT - 15.10)
+    check(done and abs(error) < 0.003, 'the macro runs, and Z0 is %.4f mm off' % error)
+    m.mdi('G10 L2 P0 Z0')
+    m.mdi('G90 G0 Z0')
+
+    print('5. E-stop button while moving')
+    m.start('G0 X40 Y20')
+    time.sleep(0.6)
+    halcmd('sets', 'estop-released', '0')
+    check(m.off_within(0.5), 'the machine goes off')
+    check(pin('hal_pi_gpio.pin-40-out'), 'pulse on the power-off relay')
+    check(until(lambda: m.poll().task_state == linuxcnc.STATE_ESTOP, 1), 'LinuxCNC shows e-stop')
+    check(until(lambda: pin('motioncard.state') == 1, 1) and pin('motioncard.last-fault') == 0, 'the card slowed down and stands still')
+    m.on()
+    check(not pin('motion.motion-enabled'), "can't switch on while it is pressed")
+    halcmd('sets', 'estop-released', '1')
+    time.sleep(0.5)
+    check(not pin('motion.motion-enabled'), 'released: stays off')
+    check(m.on() and m.mdi('G0 X0 Y0') and m.at(0, 0, 0, 0), 'reset, on, and back to 0')
+
+    if sim:
+        print('6. Card unplugged while moving')
+        m.start('G0 X40 Y20')
+        time.sleep(0.6)
+        sim.do('unplug 1000')
+        check(m.off_within(0.5), 'the machine goes off')
+        check(until(lambda: m.poll().task_state == linuxcnc.STATE_ESTOP, 1), 'LinuxCNC shows e-stop')
+        check(until(lambda: pin('motioncard.ready'), 5) and pin('pyvcp.position-lost-led'), 'the card is back, and the "zero the axes" light is on')
+        time.sleep(0.3)
+        check(not pin('motion.motion-enabled'), 'stays off')
+        check(m.on() and m.mdi('G0 X0 Y0') and m.at(0, 0, 0, 0), 'reset and on: works')
+        check(not pin('pyvcp.position-lost-led'), 'the light goes out')
+
+    print('7. Auto power-off (2 seconds instead of 5 minutes)')
+    m.mdi('G4 P0.1')
+    halcmd('setp', 'constant.1.value', '5')
+    halcmd('setp', 'constant.0.value', '2')
+    check(m.off_within(4) and until(lambda: pin('hal_pi_gpio.pin-40-out'), 0.3), 'the machine goes off, pulse on the power-off relay')
+
+
+def main():
+    if subprocess.call(['pidof', 'rtapi_app', 'milltask'], stdout=open(os.devnull, 'w')) == 0:
+        sys.exit('LinuxCNC is already running. Close it first.')
+    sim = None
+    if not REAL:
+        sim = Sim()
+    d = make_copy(sim and sim.path)
+    log = open(d + '/log', 'w+')
+    env = dict(os.environ, DISPLAY=os.environ.get('DISPLAY', ':0'))
+    p = subprocess.Popen(['linuxcnc', d + '/config/claude-mill.ini'], stdout=log, stderr=log, stdin=open(os.devnull), env=env)
+    try:
+        def up():
+            if p.poll() is not None:
+                raise RuntimeError('LinuxCNC did not start')
+            try:
+                linuxcnc.stat().poll()
+                return pin('motioncard.connected')
+            except (linuxcnc.error, subprocess.CalledProcessError, ValueError):
+                return False
+        if not until(up, 30):
+            raise RuntimeError('LinuxCNC did not start')
+        tests(Mill(), sim, log)
+    except Exception as e:
+        failed.append(repr(e))
+        print('   FAIL  %r' % e)
+    print('8. Closing')
+    if p.poll() is None:
+        subprocess.call(['axis-remote', '--quit'], stdout=log, stderr=log, env=env)
+    check(until(lambda: p.poll() is not None, 20), 'LinuxCNC closes')
+    if sim:
+        x = sim.pins()
+        check(x['outputs'] == 0 and x['pwm'] == 0 and x['state'] in (0, 1), 'outputs off, card at rest')
+        sim.close()
+    if failed:
+        log.flush()
+        print('---- LinuxCNC says ----\n' + open(d + '/log').read()[-5000:])
+        print('files are in ' + d)
+    else:
+        shutil.rmtree(d)
+    print('%d FAILED' % len(failed) if failed else 'All good')
+    sys.exit(len(failed) > 0)
+
+
+class Sim:
+    def __init__(self):
+        self.path = tempfile.mkdtemp(prefix='simcard-') + '/card'
+        self.p = subprocess.Popen([BUILD + '/simcard', self.path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def do(self, command):
+        self.p.stdin.write((command + '\n').encode())
+        self.p.stdin.flush()
+
+    def pins(self):
+        self.do('print')
+        f = [int(x) for x in self.p.stdout.readline().split()]
+        return dict(pulses=f[:4], outputs=f[5], pwm=f[6], state=f[7])
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait()
+
+
+main()

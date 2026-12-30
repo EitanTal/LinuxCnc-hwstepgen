@@ -1,0 +1,22 @@
+# Loaded after the AXIS window and its panel. Made from the old GPIO configuration
+
+net spindle-cmd-rpm => pyvcp.spindle-speed
+
+# Touch plate button
+net cmd-touchplate halui.mdi-command-00 <= pyvcp.touchplate
+
+# Green while the probe isn't touching
+net probe-in => pyvcp.spindle-at-speed-led
+
+# The card restarted and forgot its position. Goes off when the machine is switched on
+net position-lost motioncard.position-lost => pyvcp.position-lost-led
+
+# Run time and idle time
+net prog-running    halui.program.is-idle => not.2.in time.1.start
+net cycle-timer     not.2.out => time.0.start
+net cycle-seconds   time.0.seconds => pyvcp.time-seconds
+net cycle-minutes   time.0.minutes => pyvcp.time-minutes
+net cycle-hours     time.0.hours   => pyvcp.time-hours
+net cycle-seconds-1 time.1.seconds => pyvcp.time-seconds-off
+net cycle-minutes-1 time.1.minutes => pyvcp.time-minutes-off
+net cycle-hours-1   time.1.hours   => pyvcp.time-hours-off

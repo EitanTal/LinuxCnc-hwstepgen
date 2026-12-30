@@ -1,0 +1,47 @@
+o<touch_plate_z> sub
+
+(cube thickness = 15.10mm, plate thickness = 1.6? Cube may have once been +0.15 taller)
+#<PlateThickness> =      15.10   ( Thickness of your touh plate when proving in the Z orientation, this is used to re-caluclate your new zero after touching off )
+#<VeryFastProbe> =      1000   ( This is the probe speed used for exiting  )
+#<FastProbe> =           200   ( This is the probe speed used for your initial search, this should be a slow value to avoid damaging your tool, but doesn not need to "crawl"  )
+#<SlowProbe> =            50   ( This is the probe speed for the final search, this should be a very slow value to improve the accuracy of the probing )
+#<ZProbeRange> =         -50   ( This is the distance the probe will travel on its initial search before erroring out, should be a negative value )
+#<ProbeLift> =           1.0   ( This is the distnce the probe will lift off the touch plate prior to starting the second search )
+#<ProbeRetract> =       10.0   ( This is the distance the probe will lift from the touch plate after succesful probing to allow for removal of the plate )
+
+( Set current Z position to 0 so that we will always be moving down )
+G10 L20 P0 Z0
+M65 P0
+
+( Probe quickly for initial contact )
+G91
+F[#<FastProbe>]
+G38.2 Z[#<ZProbeRange>]
+
+( Move off plate for slow search )
+M64 P0 ( Temporarily ignore probe so that we can even move at all )
+G4 P0.1
+G1 Z[#<Probelift>]
+M65 P0
+
+( Pause for x Sec )
+G4 P0.1
+
+( Slow probe search )
+F[#<SlowProbe>]
+g38.2 Z[-2 * #<ProbeLift>]
+
+( Move up to set new zero )
+M64 P0 ( Temporarily ignore probe so that we can even move at all )
+G4 P0.1
+G1 Z[#<ProbeRetract>] F[#<VeryFastProbe>]
+M65 P0
+
+( Set Z0 at point where probe triggers with offset of plate thickness)
+G10 L20 P0 Z[#<PlateThickness> + #<_z> - #5063]
+
+G90 (Return to absolute mode)
+
+o<touch_plate_z> endsub
+
+M2

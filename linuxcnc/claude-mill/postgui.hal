@@ -8,6 +8,12 @@ net cmd-touchplate halui.mdi-command-00 <= pyvcp.touchplate
 # Green while the probe isn't touching
 net probe-in => pyvcp.spindle-at-speed-led
 
+# Green: the card is connected and has no fault
+net card-ok => pyvcp.card-ok-led
+
+# Green: the e-stop button isn't pressed. Without the card this means nothing
+net estop-released => pyvcp.estop-released-led
+
 # The card restarted and forgot its position. Goes off when the machine is switched on
 net position-lost motioncard.position-lost => pyvcp.position-lost-led
 

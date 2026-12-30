@@ -18,10 +18,13 @@ loadrt xor2
 ########################################################################
 #  NOT CONFIRMED ON THE MACHINE YET
 #
-#  E-stop, IN1. Assumed: current flows while the button is NOT pressed,
-#  so a broken wire counts as pressed.
-#  The other way around: use motioncard.in-1-not
-net estop-released  <= motioncard.in-1
+#  E-stop, IN1. Current flows only while the button is PRESSED (normally open
+#  contact), because IN1 has no 24 V while the box is off, and LinuxCNC has to be
+#  able to switch the box on.
+#  CAREFUL: a broken wire counts as NOT pressed, so the button must also cut the
+#  power by itself, with a second contact.
+#  The other way around: use motioncard.in-1
+net estop-released  <= motioncard.in-1-not
 
 #  Probe, IN2. Assumed: current flows while the probe touches.
 #  The other way around: use motioncard.in-2

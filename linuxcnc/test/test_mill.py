@@ -26,7 +26,7 @@ failed = []
 
 TEST_HAL = """
 # pretend e-stop button and touch plate
-unlinkp motioncard.in-1
+unlinkp motioncard.in-1-not
 sets estop-released 1
 unlinkp motioncard.in-2-not
 loadrt comp
@@ -119,8 +119,10 @@ class Mill:
 
 def tests(m, sim, log):
     print('1. Starting')
+    check(until(lambda: pin('motioncard.in-1-not'), 5), 'nothing on IN1 reads as e-stop not pressed')
     check(until(lambda: pin('motioncard.ready') and pin('iocontrol.0.emc-enable-in'), 5), 'card ready, e-stop chain closed')
     check(until(lambda: subprocess.call('halcmd -s show pin pyvcp.position-lost-led | grep -q pyvcp', shell=True) == 0, 10), 'the panel is there')
+    check(until(lambda: pin('pyvcp.card-ok-led') and pin('pyvcp.estop-released-led'), 2), 'panel: card and e-stop lights green')
     time.sleep(1)
     check(m.on(), 'machine on')
     check(pin('hal_pi_gpio.pin-38-out') and not pin('hal_pi_gpio.pin-40-out'), 'pulse on the power-on relay')
@@ -172,6 +174,7 @@ def tests(m, sim, log):
     check(until(lambda: pin('motioncard.state') == 1, 1) and pin('motioncard.last-fault') == 0, 'the card slowed down and stands still')
     m.on()
     check(not pin('motion.motion-enabled'), "can't switch on while it is pressed")
+    check(not pin('pyvcp.estop-released-led') and pin('pyvcp.card-ok-led'), 'panel: only the e-stop light is red')
     halcmd('sets', 'estop-released', '1')
     time.sleep(0.5)
     check(not pin('motion.motion-enabled'), 'released: stays off')
@@ -202,6 +205,7 @@ def tests(m, sim, log):
         sim.do('unplug 1000')
         check(m.off_within(0.5), 'the machine goes off')
         check(until(lambda: m.poll().task_state == linuxcnc.STATE_ESTOP, 1), 'LinuxCNC shows e-stop')
+        check(until(lambda: not pin('pyvcp.card-ok-led'), 0.5), 'panel: the card light is red')
         check(until(lambda: pin('motioncard.ready'), 5) and pin('pyvcp.position-lost-led'), 'the card is back, and the "zero the axes" light is on')
         time.sleep(0.3)
         check(not pin('motion.motion-enabled'), 'stays off')

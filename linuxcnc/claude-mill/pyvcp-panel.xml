@@ -3,6 +3,30 @@
         <vbox>
                 <relief>RIDGE</relief>
                 <bd>6</bd>
+                <hbox>
+                        <label>
+                                <text>"Motion card: "</text>
+                                <font>("Helvetica",14)</font>
+                        </label>
+                        <led>
+                                <halpin>"card-ok-led"</halpin>
+                                <size>20</size>
+                                <on_color>"green"</on_color>
+                                <off_color>"red"</off_color>
+                        </led>
+                </hbox>
+                <hbox>
+                        <label>
+                                <text>"E-stop button: "</text>
+                                <font>("Helvetica",14)</font>
+                        </label>
+                        <led>
+                                <halpin>"estop-released-led"</halpin>
+                                <size>20</size>
+                                <on_color>"green"</on_color>
+                                <off_color>"red"</off_color>
+                        </led>
+                </hbox>
                 <label>
                         <text>"Spindle Speed:"</text>
                         <font>("Helvetica",20)</font>

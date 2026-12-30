@@ -1,0 +1,724 @@
+/*
+ * motioncard.c : LinuxCNC (HAL) driver for the USB motion card
+ *
+ * The rules are in ../protocol/usb-protocol.md, the frames in ../protocol/motion-card-protocol.h.
+ *
+ * Three threads:
+ *   LinuxCNC's servo thread   motioncard.read and motioncard.write, every 1 ms. Never touches USB.
+ *   sender                    sends the newest frame that motioncard.write made
+ *   reader                    finds and opens the card, and receives its status frames
+ *
+ *   loadrt motioncard
+ *   addf motioncard.read   servo-thread      (first)
+ *   addf motion-command-handler servo-thread
+ *   addf motion-controller servo-thread
+ *   addf motioncard.write  servo-thread      (last)
+ *
+ *   net ... motion.motion-enabled => motioncard.enable
+ *   net ... motioncard.ready      => motion.enable
+ *   motioncard.ok belongs in the e-stop chain (iocontrol.0.emc-enable-in)
+ */
+
+#include "rtapi.h"
+#include "rtapi_app.h"
+#include "hal.h"
+#include "../protocol/motion-card-protocol.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <semaphore.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#define NAME            "motioncard"
+#define USB_ID          "HID_ID=0003:00000483:0000575A"
+#define SERVO_NS        1000000
+#define STATUS_LOST_MS  25      /* this long without a status frame means the card is lost */
+#define START_MS        100     /* the card must react to enable within this time */
+#define FAULT_HOLD_MS   500     /* keep 'ok' off long enough for iocontrol to see it */
+#define IO_PINS         4
+
+MODULE_AUTHOR("Eitan Tal");
+MODULE_DESCRIPTION("USB motion card");
+MODULE_LICENSE("GPL");
+
+static char *device = "";
+RTAPI_MP_STRING(device, "hidraw device, or sim:/path for the simulated card. Empty: find the card");
+static int priority = 80;
+RTAPI_MP_INT(priority, "real-time priority of the USB threads");
+
+/* ------------------------------------------------------------------------------------------
+ * HAL
+ * ------------------------------------------------------------------------------------------ */
+
+typedef struct {
+    struct {
+        hal_float_t *cmd, *fb;
+        hal_float_t scale;              /* steps per mm or degree. Negative reverses the axis */
+        hal_float_t stop_accel;         /* mm/s^2 or deg/s^2 */
+    } axis[MC_AXES];
+
+    hal_bit_t   *enable, *ready, *ok, *connected, *position_lost;
+    hal_bit_t   *out[IO_PINS], *in[IO_PINS], *in_not[IO_PINS];
+    hal_float_t *pwm;
+    hal_float_t pwm_scale;
+
+    hal_s32_t   *state, *fault, *buffer_level, *buffer_count, *underruns, *skipped, *status_gap;
+    hal_s32_t   status_gap_max;
+
+    hal_u32_t   buffer_ms, grace_ms, step_high_us, step_low_us, dir_setup_us, dir_hold_us;
+    hal_u32_t   max_rate, pwm_hz, disconnect_pulse_outputs, disconnect_pulse_ms;
+} hal_t;
+
+static hal_t *hal;
+static int comp_id = -1;
+
+/* ------------------------------------------------------------------------------------------
+ * Handing frames between the servo thread and the USB threads, without locks.
+ * One side writes, the other always takes the newest one.
+ * ------------------------------------------------------------------------------------------ */
+
+#define SLOTS 8
+
+typedef struct {
+    uint8_t  raw[MC_FRAME_SIZE];
+    uint32_t session;           /* status only: goes up every time the card is opened */
+} item_t;
+
+typedef struct {
+    item_t   slot[SLOTS];
+    uint32_t number;            /* of the newest item. 0 = nothing yet */
+} mailbox_t;
+
+static mailbox_t to_card, from_card;
+
+static void mailbox_put(mailbox_t *m, const item_t *item)
+{
+    uint32_t n = __atomic_load_n(&m->number, __ATOMIC_RELAXED) + 1;
+    if (n == 0) n = SLOTS;                          /* 0 is taken. SLOTS is the same slot */
+    m->slot[n % SLOTS] = *item;
+    __atomic_store_n(&m->number, n, __ATOMIC_RELEASE);
+}
+
+static uint32_t mailbox_get(mailbox_t *m, item_t *item)
+{
+    for (int tries = 0; tries < 4; tries++)
+    {
+        uint32_t n = __atomic_load_n(&m->number, __ATOMIC_ACQUIRE);
+        if (n == 0) return 0;
+        *item = m->slot[n % SLOTS];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        /* good unless the writer went nearly all the way around while we copied */
+        if (__atomic_load_n(&m->number, __ATOMIC_RELAXED) - n < SLOTS - 1) return n;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------------------------
+ * USB threads
+ * ------------------------------------------------------------------------------------------ */
+
+static pthread_t reader_thread, sender_thread;
+static int reader_started, sender_started;
+static int quit;
+static sem_t new_frame;
+static pthread_mutex_t fd_lock = PTHREAD_MUTEX_INITIALIZER; /* between the two USB threads only */
+static int card_fd = -1;
+static uint32_t configs_sent;       /* config frames that really went out */
+static uint32_t frames_skipped;     /* frames that were replaced by a newer one before they went out */
+
+static int stopping(void) { return __atomic_load_n(&quit, __ATOMIC_ACQUIRE); }
+
+static void sleep_ms(int ms)
+{
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&t, NULL);
+}
+
+static int open_simulated(const char *path)
+{
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    snprintf(a.sun_path, sizeof(a.sun_path), "%s", path);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) return fd;
+    close(fd);
+    return -1;
+}
+
+static int is_the_card(const char *hidraw)
+{
+    char path[300], line[200];
+    int found = 0;
+    snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/uevent", hidraw);
+    FILE *f = fopen(path, "re");
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f))
+        if (strncasecmp(line, USB_ID, strlen(USB_ID)) == 0) found = 1;
+    fclose(f);
+    return found;
+}
+
+static int open_card(void)
+{
+    static int complained = 0;
+    char path[300] = "";
+
+    if (strncmp(device, "sim:", 4) == 0) return open_simulated(device + 4);
+
+    if (device[0]) snprintf(path, sizeof(path), "%s", device);
+    else
+    {
+        DIR *d = opendir("/sys/class/hidraw");
+        struct dirent *e;
+        while (d && (e = readdir(d)))
+            if (strncmp(e->d_name, "hidraw", 6) == 0 && is_the_card(e->d_name))
+                snprintf(path, sizeof(path), "/dev/%s", e->d_name);
+        if (d) closedir(d);
+        if (!path[0]) return -1;
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd >= 0) complained = 0;
+    else if (errno == EACCES && !complained++)
+        rtapi_print_msg(RTAPI_MSG_ERR, NAME ": no permission to open %s. Is the udev rule installed?\n", path);
+    return fd;
+}
+
+static void *reader(void *arg)
+{
+    item_t item;
+    memset(&item, 0, sizeof(item));
+
+    while (!stopping())
+    {
+        int fd = open_card();
+        if (fd < 0) { sleep_ms(200); continue; }
+
+        pthread_mutex_lock(&fd_lock);
+        card_fd = fd;
+        pthread_mutex_unlock(&fd_lock);
+        item.session++;
+
+        int first = 1; /* it can be old, from before we opened the device */
+        while (!stopping())
+        {
+            struct pollfd p = {.fd = fd, .events = POLLIN};
+            int r = poll(&p, 1, 100);
+            if (r < 0 && errno == EINTR) continue;
+            if (r == 0) continue;
+            if (r < 0 || !(p.revents & POLLIN)) break;
+            uint8_t raw[64];
+            if (read(fd, raw, sizeof(raw)) != MC_FRAME_SIZE) break;
+            if (first) { first = 0; continue; }
+            memcpy(item.raw, raw, MC_FRAME_SIZE);
+            mailbox_put(&from_card, &item);
+        }
+        /* while quitting, the sender still needs it */
+        if (stopping()) break;
+
+        pthread_mutex_lock(&fd_lock);
+        card_fd = -1;
+        pthread_mutex_unlock(&fd_lock);
+        close(fd);
+    }
+    return NULL;
+}
+
+static int send_frame(const uint8_t *frame)
+{
+    uint8_t raw[1 + MC_FRAME_SIZE] = {0};
+    int good = 0;
+    memcpy(raw + 1, frame, MC_FRAME_SIZE);
+    pthread_mutex_lock(&fd_lock);
+    if (card_fd >= 0) good = write(card_fd, raw, sizeof(raw)) == sizeof(raw);
+    pthread_mutex_unlock(&fd_lock);
+    return good; /* a lost card is the reader's business */
+}
+
+static void *sender(void *arg)
+{
+    item_t item;
+    mc_pc_frame_t f;
+    uint32_t last = 0;
+
+    memset(&f, 0, sizeof(f));
+    for (;;)
+    {
+        while (sem_wait(&new_frame) && errno == EINTR) { }
+        while (sem_trywait(&new_frame) == 0) { }        /* late: only the newest one counts */
+        if (stopping()) break;
+
+        uint32_t n = mailbox_get(&to_card, &item);
+        if (n == 0 || n == last) continue;
+        if (last && n - last > 1) __atomic_add_fetch(&frames_skipped, n - last - 1, __ATOMIC_RELAXED);
+        last = n;
+        memcpy(f.raw, item.raw, sizeof(f.raw));
+        if (send_frame(f.raw) && f.header.frame_type == MC_FRAME_CONFIG)
+            __atomic_add_fetch(&configs_sent, 1, __ATOMIC_RELEASE);
+    }
+
+    /* LinuxCNC is closing: stop the axes and switch everything off */
+    uint16_t seq = f.header.seq;
+    memset(&f, 0, sizeof(f));
+    f.motion.version    = MC_VERSION;
+    f.motion.frame_type = MC_FRAME_MOTION;
+    for (int i = 0; i < 20; i++)
+    {
+        f.motion.seq = ++seq;
+        if (!send_frame(f.raw)) break;
+        sleep_ms(1);
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Servo thread
+ * ------------------------------------------------------------------------------------------ */
+
+typedef enum {
+    LINK_NONE,          /* no card */
+    LINK_CONFIGURE,     /* sending the settings */
+    LINK_READY          /* the card has them */
+} link_t;
+
+static link_t   link_state = LINK_NONE;
+static mc_status_t status;              /* the newest one */
+static uint32_t status_number;          /* 0 = never had one */
+static uint32_t status_session;
+static uint32_t status_age;             /* ms */
+
+static int64_t  count[MC_AXES];         /* the card's position without wrapping, 1/65536 step */
+static int64_t  offset[MC_AXES];        /* what 'count' is where LinuxCNC says 0 */
+static int      have_count;
+
+static uint16_t seq;
+static uint32_t configs_mark;           /* configs_sent when we began configuring */
+static uint32_t configure_count;        /* status frames since the card got the settings */
+static uint32_t ready_ms;
+
+static int      enabled;                /* we are telling the card to follow */
+static int      was_enable;             /* the enable pin, last time */
+static uint32_t enabled_ms;
+static int      started;                /* the card reacted to it */
+
+static int      faulted;                /* until LinuxCNC has let go of enable */
+static uint32_t fault_ms;
+static int      refuse;                 /* never going to work: wrong version, servo period or setting */
+static uint8_t  underruns_seen;
+
+static const char *fault_name(int f)
+{
+    static const char *const name[] = {"none", "DISCONNECTED: the PC went quiet for too long",
+        "OVERSPEED: an axis was asked to go faster than max-rate",
+        "START_MISMATCH: the first target was not where the axis stands",
+        "BAD_CONFIG: a setting is out of range", "INTERNAL"};
+    return f >= 0 && f < (int)(sizeof(name) / sizeof(name[0])) ? name[f] : "unknown";
+}
+
+static void set_fault(const char *why)
+{
+    if (!faulted) rtapi_print_msg(RTAPI_MSG_ERR, NAME ": %s. Machine off.\n", why);
+    faulted  = 1;
+    fault_ms = 0;
+    enabled  = 0;
+}
+
+static void lost_link(const char *why)
+{
+    if (link_state == LINK_NONE) return;
+    link_state = LINK_NONE;
+    set_fault(why);
+}
+
+static double axis_scale(int i)
+{
+    double s = hal->axis[i].scale;
+    return s != 0 ? s : 1;
+}
+
+/* A new status frame came in */
+static void take_status(const item_t *item)
+{
+    mc_card_frame_t f;
+    memcpy(f.raw, item->raw, sizeof(f.raw));
+
+    if (f.status.version != MC_VERSION)
+    {
+        if (!refuse)
+            rtapi_print_msg(RTAPI_MSG_ERR, NAME ": the card speaks protocol version %d, this driver %d. Refusing to run.\n",
+                            f.status.version, MC_VERSION);
+        refuse = 1;
+        return;
+    }
+
+    int rebooted = have_count &&
+        (item->session != status_session ||                             /* it was unplugged */
+         (int32_t)(f.status.uptime_ms - status.uptime_ms) < 0 ||
+         (f.status.state == MC_STATE_UNCONFIGURED && status.state != MC_STATE_UNCONFIGURED));
+
+    for (int i = 0; i < MC_AXES; i++)
+    {
+        int32_t now = f.status.position[i];
+        if (!have_count)
+        {
+            count[i] = offset[i] = now;                                 /* here is 0 */
+        }
+        else if (rebooted)
+        {
+            offset[i] = now - (count[i] - offset[i]);                   /* no jump in the feedback */
+            count[i]  = now;
+        }
+        else
+        {
+            count[i] += (int32_t)((uint32_t)now - (uint32_t)status.position[i]);
+        }
+    }
+    if (!have_count || rebooted) underruns_seen = f.status.underrun_count;
+    have_count = 1;
+
+    if (rebooted)
+    {
+        lost_link("the card restarted");
+        rtapi_print_msg(RTAPI_MSG_ERR, NAME ": the card restarted, so its position is lost. Zero the axes again.\n");
+        *hal->position_lost = 1;
+    }
+    status         = f.status;
+    status_session = item->session;
+    *hal->underruns += (uint8_t)(status.underrun_count - underruns_seen);
+    underruns_seen   = status.underrun_count;
+
+    if (link_state == LINK_NONE)
+    {
+        link_state      = LINK_CONFIGURE;
+        configure_count = 0;
+        configs_mark = __atomic_load_n(&configs_sent, __ATOMIC_ACQUIRE);
+    }
+}
+
+static void check_link(int new_status)
+{
+    if (link_state == LINK_CONFIGURE)
+    {
+        /* Don't judge by a status from before the card had the settings */
+        int arrived = __atomic_load_n(&configs_sent, __ATOMIC_ACQUIRE) - configs_mark >= 3;
+        if (!arrived) configure_count = 0;
+        else if (new_status) configure_count++;
+        if (configure_count < 20) return;
+
+        if (status.last_fault == MC_FAULT_BAD_CONFIG)
+        {
+            if (!refuse) rtapi_print_msg(RTAPI_MSG_ERR, NAME ": the card refused the settings: one is out of range.\n");
+            refuse = 1;
+        }
+        else if (status.state == MC_STATE_IDLE)
+        {
+            link_state = LINK_READY;
+            ready_ms   = 0;
+        }
+    }
+    else if (link_state == LINK_READY) ready_ms++;
+}
+
+static void check_enabled(void)
+{
+    char text[120];
+    if (!enabled) return;
+    enabled_ms++;
+
+    switch (status.state)
+    {
+        case MC_STATE_ARMING:
+        case MC_STATE_RUNNING:
+        case MC_STATE_UNDERRUN:
+            started = 1;
+            return;
+        case MC_STATE_STOPPING:
+        case MC_STATE_FAULT:
+            snprintf(text, sizeof(text), "the card stopped, %s", fault_name(status.last_fault));
+            set_fault(text);
+            return;
+        default:
+            if (started) set_fault("the card stopped by itself");
+            else if (enabled_ms > START_MS) set_fault("the card did not react to enable");
+    }
+}
+
+static void motioncard_read(void *arg, long period)
+{
+    item_t item;
+
+    if ((period < SERVO_NS * 99 / 100 || period > SERVO_NS * 101 / 100) && !refuse)
+    {
+        rtapi_print_msg(RTAPI_MSG_ERR, NAME ": the servo period is %ld ns and must be 1000000. Refusing to run.\n", period);
+        refuse = 1;
+    }
+
+    uint32_t n = mailbox_get(&from_card, &item);
+    int new_status = n && n != status_number;
+    if (new_status)
+    {
+        status_number = n;
+        status_age    = 0;
+        take_status(&item);
+    }
+    else if (status_age < 1000000) status_age++;
+
+    if (status_age > STATUS_LOST_MS) lost_link("no answer from the card");
+    check_link(new_status);
+    check_enabled();
+    if (refuse && enabled) set_fault("refusing to run");
+
+    if (faulted)
+    {
+        fault_ms++;
+        if (!*hal->enable && fault_ms > FAULT_HOLD_MS && link_state == LINK_READY && status.state == MC_STATE_IDLE)
+            faulted = 0;
+    }
+
+    /* ---------- pins ---------- */
+
+    int up = link_state != LINK_NONE;
+    if (have_count)
+        for (int i = 0; i < MC_AXES; i++)
+            *hal->axis[i].fb = (double)(count[i] - offset[i]) / MC_STEP_ONE / axis_scale(i);
+
+    for (int i = 0; i < IO_PINS; i++)
+    {
+        int on = up && (status.inputs >> i & 1);
+        *hal->in[i]     = on;
+        *hal->in_not[i] = !on;
+    }
+    *hal->connected    = up;
+    *hal->ok           = link_state == LINK_READY && !faulted && !refuse;
+    /* ready_ms: the card must have seen enable off after the settings */
+    *hal->ready        = *hal->ok && (enabled || (status.state == MC_STATE_IDLE && ready_ms > 20));
+    *hal->state        = up ? status.state : -1;
+    *hal->fault        = status.last_fault;
+    *hal->buffer_level = up ? status.buffer_level : 0;
+    *hal->buffer_count = up ? status.buffer_count : 0;
+    *hal->skipped      = __atomic_load_n(&frames_skipped, __ATOMIC_RELAXED);
+    *hal->status_gap   = up ? status_age : 0;
+    if (up && (hal_s32_t)status_age > hal->status_gap_max) hal->status_gap_max = status_age;
+}
+
+static void make_config(mc_config_t *c)
+{
+    int fits = hal->buffer_ms <= 255 && hal->grace_ms <= 255 && hal->step_high_us <= 255 &&
+               hal->step_low_us <= 255 && hal->dir_setup_us <= 255 && hal->dir_hold_us <= 255 &&
+               hal->max_rate <= 65535 && hal->pwm_hz <= 65535 &&
+               hal->disconnect_pulse_outputs <= 15 && hal->disconnect_pulse_ms <= 2550;
+
+    c->frame_type = MC_FRAME_CONFIG;
+    for (int i = 0; i < MC_AXES; i++)
+    {
+        double d = fabs(hal->axis[i].stop_accel * hal->axis[i].scale);
+        if (d >= 1 && d < 4e9) c->stop_decel[i] = (uint32_t)d;
+        else fits = 0;
+    }
+    /* A setting that's too big for its field must not quietly turn into another one.
+       The card checks everything else, and refuses a buffer of 0. */
+    c->buffer_ms    = fits ? hal->buffer_ms : 0;
+    c->grace_ms     = hal->grace_ms;
+    c->step_high_us = hal->step_high_us;
+    c->step_low_us  = hal->step_low_us;
+    c->dir_setup_us = hal->dir_setup_us;
+    c->dir_hold_us  = hal->dir_hold_us;
+    c->max_rate     = hal->max_rate;
+    c->pwm_hz       = hal->pwm_hz;
+    c->disconnect_pulse_outputs = hal->disconnect_pulse_outputs;
+    c->disconnect_pulse_10ms    = hal->disconnect_pulse_ms / 10;
+}
+
+static void make_motion(mc_motion_t *m)
+{
+    m->frame_type = MC_FRAME_MOTION;
+    m->control    = enabled ? MC_CTRL_ENABLE : 0;
+    for (int i = 0; i < MC_AXES; i++)
+    {
+        int64_t t = enabled ? offset[i] + llround(*hal->axis[i].cmd * axis_scale(i) * MC_STEP_ONE) : count[i];
+        m->target[i] = (int32_t)(uint32_t)(uint64_t)t;
+    }
+    for (int i = 0; i < IO_PINS; i++) if (*hal->out[i]) m->outputs |= 1 << i;
+
+    double duty = hal->pwm_scale != 0 ? *hal->pwm / hal->pwm_scale : 0;
+    if (!(duty > 0)) duty = 0;          /* also catches NaN */
+    if (duty > 1) duty = 1;
+    m->pwm = (uint16_t)(duty * 65535 + 0.5);
+}
+
+static void motioncard_write(void *arg, long period)
+{
+    int enable = *hal->enable;
+    if (enable && !was_enable)
+    {
+        if (*hal->ready)
+        {
+            enabled = 1;
+            enabled_ms = 0;
+            started = 0;
+            *hal->position_lost = 0;
+        }
+        else set_fault("switched on while the card wasn't ready");
+    }
+    if (!enable) enabled = 0;
+    was_enable = enable;
+
+    seq++;                              /* the time stamp: always, also when nothing gets sent */
+    if (link_state == LINK_NONE || refuse) return;
+
+    item_t item;
+    mc_pc_frame_t f;
+    memset(&item, 0, sizeof(item));
+    memset(&f, 0, sizeof(f));
+    f.header.version = MC_VERSION;
+    f.header.seq     = seq;
+
+    /* The card only takes settings in these two states. Otherwise enable off gets it there */
+    int takes_config = status.state == MC_STATE_UNCONFIGURED || status.state == MC_STATE_IDLE;
+    if (link_state == LINK_CONFIGURE && takes_config) make_config(&f.config);
+    else make_motion(&f.motion);
+    if (link_state == LINK_CONFIGURE && !takes_config)
+        configs_mark = __atomic_load_n(&configs_sent, __ATOMIC_ACQUIRE);
+
+    f.header.version = MC_VERSION;
+    memcpy(item.raw, f.raw, sizeof(item.raw));
+    mailbox_put(&to_card, &item);
+    sem_post(&new_frame);
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Loading and unloading
+ * ------------------------------------------------------------------------------------------ */
+
+static int start_thread(pthread_t *t, void *(*f)(void *), const char *name)
+{
+    pthread_attr_t a;
+    struct sched_param p = {.sched_priority = priority};
+
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 256 * 1024);
+    pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&a, SCHED_FIFO);
+    pthread_attr_setschedparam(&a, &p);
+
+    int r = pthread_create(t, &a, f, NULL);
+    if (r == EPERM)
+    {
+        rtapi_print_msg(RTAPI_MSG_WARN, NAME ": no real-time priority for the USB %s thread\n", name);
+        pthread_attr_setinheritsched(&a, PTHREAD_INHERIT_SCHED);
+        r = pthread_create(t, &a, f, NULL);
+    }
+    pthread_attr_destroy(&a);
+    if (r) rtapi_print_msg(RTAPI_MSG_ERR, NAME ": can't start the USB %s thread: %s\n", name, strerror(r));
+    return r;
+}
+
+static int make_pins(void)
+{
+    int r = 0;
+#define PIN(type, dir, where, ...)   r |= hal_pin_##type##_newf(dir, &(where), comp_id, NAME "." __VA_ARGS__)
+#define PARAM(type, dir, where, ...) r |= hal_param_##type##_newf(dir, &(where), comp_id, NAME "." __VA_ARGS__)
+    for (int i = 0; i < MC_AXES; i++)
+    {
+        PIN(float, HAL_IN,  hal->axis[i].cmd, "%d.position-cmd", i);
+        PIN(float, HAL_OUT, hal->axis[i].fb,  "%d.position-fb", i);
+        PARAM(float, HAL_RW, hal->axis[i].scale, "%d.scale", i);
+        PARAM(float, HAL_RW, hal->axis[i].stop_accel, "%d.stop-accel", i);
+    }
+    for (int i = 0; i < IO_PINS; i++)
+    {
+        PIN(bit, HAL_IN,  hal->out[i],    "out-%d", i + 1);
+        PIN(bit, HAL_OUT, hal->in[i],     "in-%d", i + 1);
+        PIN(bit, HAL_OUT, hal->in_not[i], "in-%d-not", i + 1);
+    }
+    PIN(bit, HAL_IN,  hal->enable,        "enable");
+    PIN(bit, HAL_OUT, hal->ready,         "ready");
+    PIN(bit, HAL_OUT, hal->ok,            "ok");
+    PIN(bit, HAL_OUT, hal->connected,     "connected");
+    PIN(bit, HAL_OUT, hal->position_lost, "position-lost");
+    PIN(float, HAL_IN, hal->pwm,          "pwm");
+    PIN(s32, HAL_OUT, hal->state,         "state");
+    PIN(s32, HAL_OUT, hal->fault,         "last-fault");
+    PIN(s32, HAL_OUT, hal->buffer_level,  "buffer-level");
+    PIN(s32, HAL_OUT, hal->buffer_count,  "buffer-count");
+    PIN(s32, HAL_OUT, hal->underruns,     "underruns");
+    PIN(s32, HAL_OUT, hal->skipped,       "frames-skipped");
+    PIN(s32, HAL_OUT, hal->status_gap,    "status-gap");
+    PARAM(s32, HAL_RW, hal->status_gap_max, "status-gap-max");
+    PARAM(float, HAL_RW, hal->pwm_scale,  "pwm-scale");
+    PARAM(u32, HAL_RW, hal->buffer_ms,    "buffer-ms");
+    PARAM(u32, HAL_RW, hal->grace_ms,     "grace-ms");
+    PARAM(u32, HAL_RW, hal->step_high_us, "step-high-us");
+    PARAM(u32, HAL_RW, hal->step_low_us,  "step-low-us");
+    PARAM(u32, HAL_RW, hal->dir_setup_us, "dir-setup-us");
+    PARAM(u32, HAL_RW, hal->dir_hold_us,  "dir-hold-us");
+    PARAM(u32, HAL_RW, hal->max_rate,     "max-rate");
+    PARAM(u32, HAL_RW, hal->pwm_hz,       "pwm-hz");
+    PARAM(u32, HAL_RW, hal->disconnect_pulse_outputs, "disconnect-pulse-outputs");
+    PARAM(u32, HAL_RW, hal->disconnect_pulse_ms,      "disconnect-pulse-ms");
+    r |= hal_export_funct(NAME ".read",  motioncard_read,  NULL, 1, 0, comp_id);
+    r |= hal_export_funct(NAME ".write", motioncard_write, NULL, 1, 0, comp_id);
+    return r;
+}
+
+static void stop_threads(void)
+{
+    __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
+    sem_post(&new_frame);
+    if (sender_started) pthread_join(sender_thread, NULL);
+    if (reader_started) pthread_join(reader_thread, NULL);
+    if (card_fd >= 0) close(card_fd);
+    card_fd = -1;
+}
+
+int rtapi_app_main(void)
+{
+    comp_id = hal_init(NAME);
+    if (comp_id < 0) return comp_id;
+
+    hal = hal_malloc(sizeof(hal_t));
+    if (!hal) { hal_exit(comp_id); return -ENOMEM; }
+    memset(hal, 0, sizeof(hal_t));
+    if (make_pins()) { hal_exit(comp_id); return -EINVAL; }
+
+    for (int i = 0; i < MC_AXES; i++)
+    {
+        hal->axis[i].scale      = 1;
+        hal->axis[i].stop_accel = 400;
+    }
+    hal->pwm_scale = 1;
+    hal->buffer_ms = 20;
+    hal->grace_ms  = 5;
+    hal->step_high_us = hal->step_low_us = hal->dir_setup_us = hal->dir_hold_us = 20;
+    hal->max_rate = 20000;
+    hal->pwm_hz   = 1000;
+    *hal->state   = -1;
+
+    sem_init(&new_frame, 0, 0);
+    reader_started = start_thread(&reader_thread, reader, "reader") == 0;
+    sender_started = start_thread(&sender_thread, sender, "sender") == 0;
+    if (!reader_started || !sender_started)
+    {
+        stop_threads();
+        hal_exit(comp_id);
+        return -EAGAIN;
+    }
+    hal_ready(comp_id);
+    return 0;
+}
+
+void rtapi_app_exit(void)
+{
+    stop_threads();
+    hal_exit(comp_id);
+}

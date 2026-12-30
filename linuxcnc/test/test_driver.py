@@ -4,6 +4,8 @@
   test_driver.py           with the simulated card, everything
   test_driver.py moves     only part of it: moves, faults or refusals
   test_driver.py real      with the real card. Its step, direction and output pins will switch!
+  test_driver.py long 300 buffer-ms=8
+                           the real card, moving back and forth for 300 seconds, with other settings
 """
 import os
 import select
@@ -17,7 +19,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, '..', 'build')
 PART = sys.argv[1] if len(sys.argv) > 1 else 'all'
-REAL = PART == 'real'
+REAL = PART in ('real', 'long')
 # loadrt only looks in LinuxCNC's own rtlib folder. We don't want to change that folder, so walk there from it
 RTLIB = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(shutil.which('halcmd') or sys.exit('Run test.sh')))), 'rtlib')
 DRIVER = os.path.join(os.path.relpath(os.path.realpath(BUILD), RTLIB), 'motioncard')
@@ -376,8 +378,8 @@ def test_refusals():
             sim.close()
 
 
-def run(sim, tests):
-    h = Hal(sim)
+def run(sim, tests, settings=()):
+    h = Hal(sim, settings=settings)
     closed = False
     try:
         for test in tests:
@@ -396,8 +398,11 @@ def run(sim, tests):
 def main():
     if subprocess.call(['pidof', 'rtapi_app', 'linuxcncsvr', 'milltask'], stdout=subprocess.DEVNULL) == 0:
         sys.exit('LinuxCNC is already running. Close it first.')
-    if REAL:
+    if PART == 'real':
         run(None, [test_start, test_moves, test_io, test_off, test_freeze, test_long])
+    if PART == 'long':
+        run(None, [test_start, lambda h, sim: test_long(h, sim, int(sys.argv[2]))],
+            ['setp motioncard.' + a.replace('=', ' ') for a in sys.argv[3:]])
     if PART in ('all', 'moves'):
         run(Sim(), [test_start, test_moves, test_io, test_off])
     if PART in ('all', 'faults'):

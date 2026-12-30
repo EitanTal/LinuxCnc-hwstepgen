@@ -43,7 +43,7 @@
 #define NAME            "motioncard"
 #define USB_ID          "HID_ID=0003:00000483:0000575A"
 #define SERVO_NS        1000000
-#define STATUS_LOST_MS  25      /* this long without a status frame means the card is lost */
+#define STATUS_LOST_MS  50      /* this long without a status frame means the card is lost */
 #define START_MS        100     /* the card must react to enable within this time */
 #define FAULT_HOLD_MS   500     /* keep 'ok' off long enough for iocontrol to see it */
 #define IO_PINS         4

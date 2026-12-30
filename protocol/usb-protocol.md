@@ -116,6 +116,9 @@ Not tested yet. Try it in the simulator first, then on the machine.
 If a touch happens while the status frames are held back, LinuxCNC hears of it late, and the recorded position is off by up to the length of the gap: about 0.02 mm at 50 mm/min for 23 ms.
 
 ## Gaps in the status frames
-Seen on the development Pi on 2026-12-29: no status frame for 22 and 23 ms, about twice in 75 s. The likely cause is Linux, **not yet proven**. After a USB error on a HID device, the kernel's `usbhid` driver waits 13 ms before it asks for data again, and logs nothing (`hid_io_error()` in `drivers/hid/usbhid/hid-core.c`). With the kernel's 4 ms clock tick that becomes 16 to 20 ms, plus the failed attempts.
+**Proven with usbmon on the development Pi, 2026-12-29.** In 65 s there were 3 USB errors (-71) on frames from the card, one just before each of 3 gaps of 21 to 24 ms. After such an error, the kernel's `usbhid` driver waits before it asks for data again, and logs nothing (`hid_io_error()` in `drivers/hid/usbhid/hid-core.c`). It waited 18 to 20 ms.
 
-Only the frames from the card are affected, not the targets to the card. So these gaps don't need a bigger `buffer_ms`, and the earlier 16 ms round trips may have been the same thing.
+The targets to the card kept flowing during those gaps. We live with them for now: the driver allows 50 ms. Going around `usbhid` with usbfs would get rid of the wait, if it ever matters.
+
+## Gaps in the targets
+A separate thing. On the development Pi there were 21 gaps over 5 ms in 65 s, the worst 17 ms, without any USB errors. That Pi isn't real-time, which may be why. `buffer_ms` 8 failed there within 4 minutes (3 underruns, then `DISCONNECTED`). **Keep 20** until it's measured on the machine's Pi.

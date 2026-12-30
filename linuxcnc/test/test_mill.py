@@ -10,6 +10,7 @@ from __future__ import print_function
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -175,6 +176,24 @@ def tests(m, sim, log):
     time.sleep(0.5)
     check(not pin('motion.motion-enabled'), 'released: stays off')
     check(m.on() and m.mdi('G0 X0 Y0') and m.at(0, 0, 0, 0), 'reset, on, and back to 0')
+
+    print('   E-stop button with the spindle on, while LinuxCNC (milltask) hangs')
+    m.mdi('M3 S12000')
+    time.sleep(0.2)
+    was_on = pin('motioncard.out-1')
+    task = int(subprocess.check_output(['pidof', '-s', 'milltask']))
+    os.kill(task, signal.SIGSTOP)
+    try:
+        halcmd('sets', 'estop-released', '0')
+        time.sleep(0.1)
+        check(was_on and not pin('motioncard.out-1') and pin('motioncard.pwm') == 0, 'OUT1 and PWM go off without its help')
+        halcmd('sets', 'estop-released', '1')
+        time.sleep(0.1)
+        check(not pin('motioncard.out-1') and not pin('motion.motion-enabled'), 'and stay off after releasing the button')
+    finally:
+        os.kill(task, signal.SIGCONT)
+    time.sleep(0.5)
+    check(m.on() and not pin('motioncard.out-1'), 'on again: the spindle stays off')
 
     if sim:
         print('6. Card unplugged while moving')

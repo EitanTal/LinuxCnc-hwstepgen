@@ -9,7 +9,8 @@ loadrt time count=2
 loadrt timedelay count=2
 loadrt constant count=2
 loadrt not count=3
-loadrt and2 count=3
+loadrt and2 count=4
+loadrt mux2
 loadrt or2
 loadrt xor2
 
@@ -54,6 +55,9 @@ addf not.1                   servo-thread
 addf motion-command-handler  servo-thread
 addf motion-controller       servo-thread
 
+addf and2.3                  servo-thread
+addf mux2.0                  servo-thread
+
 addf motioncard.write        servo-thread
 addf edge.0                  servo-thread
 addf edge.1                  servo-thread
@@ -73,7 +77,8 @@ setp motioncard.dir-setup-us  [CARD]DIR_SETUP_US
 setp motioncard.dir-hold-us   [CARD]DIR_HOLD_US
 setp motioncard.max-rate      [CARD]MAX_RATE
 setp motioncard.pwm-hz        [CARD]PWM_HZ
-# Eitan hasn't decided on this yet, so the card does nothing by itself after losing LinuxCNC
+# The card could pulse outputs by itself after losing LinuxCNC. Nothing to pulse: the power
+# relays aren't on the card
 setp motioncard.disconnect-pulse-outputs 0
 
 setp motioncard.0.scale       [JOINT_0]SCALE
@@ -140,8 +145,14 @@ net timeout-signal      <= not.0.out
 # ---------- Spindle ----------
 
 setp motioncard.pwm-scale [CARD]SPINDLE_MAX_RPM
-net spindle-cmd-rpm  spindle.0.speed-out => motioncard.pwm
-net spindle-on       spindle.0.on        => motioncard.out-1
+# Only while the machine is on: when motion.enable stops the machine, LinuxCNC's real-time
+# part doesn't switch the spindle off by itself
+net machine-is-enabled => and2.3.in1 mux2.0.sel
+net spindle-on       spindle.0.on => and2.3.in0
+net spindle-out      and2.3.out => motioncard.out-1
+setp mux2.0.in0 0
+net spindle-cmd-rpm  spindle.0.speed-out => mux2.0.in1
+net spindle-pwm      mux2.0.out => motioncard.pwm
 
 
 # ---------- Probe ----------

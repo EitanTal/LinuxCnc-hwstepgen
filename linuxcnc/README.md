@@ -6,6 +6,8 @@ The rest of this repo is the card's firmware.
 - `motioncard.c`: the driver. How to connect it in HAL is at the top of the file
 - `build.sh`: builds `build/motioncard.so` and the simulated card
 - `test.sh`: tests the driver with the simulated card. `test.sh real` uses the real one
+- `install/`: `make-package.sh` makes the folder that installs all this on the machine's Pi, with a
+  USB delay test
 - `test/sim/`: the simulated card. It runs the card's real `motion.c` and `stepgen.c`
 - `claude-mill/`: the mill's INI, HAL, panel and macros. What isn't confirmed on the machine yet is
   marked at the top of `claude-mill.ini` and `claude-mill.hal`

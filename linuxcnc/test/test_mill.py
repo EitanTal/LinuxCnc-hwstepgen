@@ -138,7 +138,7 @@ def tests(m, sim, log):
         m.c.home(j)
         until(lambda: m.poll().homed[j], 2)
     check(all(m.poll().homed[:4]), 'homed where it stands')
-    time.sleep(1)       # the AXIS window changes modes by itself when everything is homed
+    time.sleep(4)       # the AXIS window changes modes by itself when everything is homed. That cancels a move
     check(m.mdi('G21 G90 G0 X30 Y-20 Z5 A180') and m.at(30, -20, 5, 180), 'G0 X30 Y-20 Z5 A180')
     check(m.mdi('G2 X30 Y-20 I-10 J0 F1400') and m.at(30, -20, 5, 180), 'a full circle at F1400')
     check(m.mdi('G0 X0 Y0 Z0 A0') and m.at(0, 0, 0, 0), 'and back')

@@ -3,6 +3,8 @@
 
   test_driver.py           with the simulated card, everything
   test_driver.py moves     only part of it: moves, faults or refusals
+  test_driver.py usb       the simulated card as a pretend USB device, for the driver's USB code. Uses sudo
+                           (first: sudo modprobe vhci-hcd). 'usb moves' or 'usb faults' for one part
   test_driver.py real      with the real card. Its step, direction and output pins will switch!
   test_driver.py long 300 buffer-ms=8
                            the real card, moving back and forth for 300 seconds, with other settings
@@ -53,6 +55,22 @@ class Sim:
         self.p.wait(5)
 
 
+class UsbSim(Sim):
+    """Plugged into Linux as a USB device"""
+    def __init__(self):
+        super().__init__()
+        self.usb = subprocess.Popen(['sudo', 'python3', HERE + '/sim/usbcard.py', self.path],
+                                    stdin=subprocess.PIPE, universal_newlines=True, bufsize=1)
+
+    def usb_do(self, command):
+        self.usb.stdin.write(command + '\n')
+
+    def close(self):
+        self.usb.stdin.close()
+        self.usb.wait(5)
+        super().close()
+
+
 class Hal:
     """One run of the real-time system with the driver in it"""
 
@@ -63,7 +81,7 @@ class Hal:
         self.halcmd = subprocess.Popen(['stdbuf', '-oL', 'halcmd', '-s', '-k', '-f'], stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=self.log, universal_newlines=True, bufsize=1)
         self.do('loadrt threads name1=servo-thread period1=%d' % period)
-        self.do('loadrt %s %s' % (DRIVER, 'device=sim:' + sim.path if sim else ''))
+        self.do('loadrt %s %s' % (DRIVER, 'device=sim:' + sim.path if sim and not isinstance(sim, UsbSim) else ''))
         self.do('loadrt limit3 count=4', 'loadrt mux2 count=4', 'loadrt not count=2', 'loadrt flipflop count=1',
                 'loadrt sampler depth=8000 cfg=ffffffffss')
         for i, s in enumerate(SCALE):
@@ -209,7 +227,7 @@ def test_moves(h, sim):
     check(a and b, 'X20 Y-10 Z5 A180 and back at full speed, arrived')
     worst, delay = path_error(s)
     # On real USB a few frames get skipped. The spec allows 0.013 mm for that, which is 4.2 steps
-    check(len(s) > 1500 and worst < (0.01 if sim else 4.2), '%d positions on the way: worst %.5f step off, usually %d ms behind' % (len(s), worst, delay))
+    check(len(s) > 1500 and worst < (0.01 if sim and not isinstance(sim, UsbSim) else 4.2), '%d positions on the way: worst %.5f step off, usually %d ms behind' % (len(s), worst, delay))
     h.arrive([20, -10, 5, 180], 4)
     if sim:
         time.sleep(0.05)
@@ -315,6 +333,29 @@ def test_faults(h, sim):
     check('Zero the axes again' in text and 'DISCONNECTED' in text and 'no answer' in text, 'the messages say what happened')
 
 
+def test_usb_errors(h, sim):
+    print('10. USB errors')
+    h.do('setp motioncard.status-gap-max 0')
+    u = h.get('underruns')
+    h.goal([40, 0, 0, 0])
+    for _ in range(5):
+        time.sleep(0.2)
+        sim.usb_do('errors 3')
+    ok = h.arrive([40, 0, 0, 0], 4)
+    check(ok and h.get('underruns') == u and h.get('ok'), '5 times 3 errors in a row: carries on, longest time without status %d ms' % h.get('status-gap-max'))
+    h.goal([0, 0, 0, 0])
+    time.sleep(0.6)
+    sim.usb_do('stuck 60')
+    expect_off(h, 'USB takes nothing for 60 ms')
+    last = [l for l in h.messages().splitlines() if 'longest pause' in l][-1]
+    usb = int(last.split('USB ')[1].split()[0])
+    check(20 <= usb <= 75, 'the message blames USB: ' + last.split('(')[1].split(')')[0])
+    check(h.switch(True) and h.arrive([0, 0, 0, 0], 4), 'switched on again: works')
+    sim.usb_do('errors 1000')
+    expect_off(h, 'only errors for a second')
+    check(h.switch(True) and h.arrive([5, 0, 0, 0], 4), 'opened again and works')
+
+
 def test_freeze(h, sim):
     """Real card: stop the whole driver, as if the PC hung"""
     print('5. LinuxCNC hangs for 200 ms while moving')
@@ -400,6 +441,13 @@ def main():
         sys.exit('LinuxCNC is already running. Close it first.')
     if PART == 'real':
         run(None, [test_start, test_moves, test_io, test_off, test_freeze, test_long])
+    if PART == 'usb':
+        part = sys.argv[2] if len(sys.argv) > 2 else 'all'
+        if part in ('all', 'moves'):
+            run(UsbSim(), [test_start, test_moves, test_io, test_off])
+        if part in ('all', 'faults'):
+            # not test_gaps: the pretend device has delays of its own
+            run(UsbSim(), [test_start, test_faults, test_usb_errors])
     if PART == 'long':
         run(None, [test_start, lambda h, sim: test_long(h, sim, int(sys.argv[2]))],
             ['setp motioncard.' + a.replace('=', ' ') for a in sys.argv[3:]])

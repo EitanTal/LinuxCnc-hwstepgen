@@ -53,6 +53,7 @@ $SUDO install -m 644 "$here/files/99-motioncard.rules" "$RULE"
 if [ -z "$R" ]; then
     sudo udevadm control --reload
     sudo udevadm trigger --action=change --subsystem-match=hidraw
+    sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=0483
     udevadm settle -t 5 || true
 fi
 

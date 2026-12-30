@@ -8,6 +8,9 @@
  *   sender                    sends the newest frame that motioncard.write made
  *   reader                    finds and opens the card, and receives its status frames
  *
+ * They talk to the card's USB endpoints directly (usbfs) and not through /dev/hidraw. There, every write
+ * needs a lock that is shared with all keyboards and mice, and after a USB error usbhid waits 20 ms.
+ *
  *   loadrt motioncard
  *   addf motioncard.read   servo-thread      (first)
  *   addf motion-command-handler servo-thread
@@ -28,20 +31,26 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <linux/usb/ch9.h>
+#include <linux/usbdevice_fs.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
+#include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
 #define NAME            "motioncard"
-#define USB_ID          "HID_ID=0003:00000483:0000575A"
+#define USB_VENDOR      0x0483
+#define USB_PRODUCT     0x575a
 #define SERVO_NS        1000000
 #define STATUS_LOST_MS  50      /* this long without a status frame means the card is lost */
 #define START_MS        100     /* the card must react to enable within this time */
@@ -53,7 +62,7 @@ MODULE_DESCRIPTION("USB motion card");
 MODULE_LICENSE("GPL");
 
 static char *device = "";
-RTAPI_MP_STRING(device, "hidraw device, or sim:/path for the simulated card. Empty: find the card");
+RTAPI_MP_STRING(device, "sim:/path for the simulated card, or a /dev/hidraw device. Empty: find the card and use it directly");
 static int priority = 80;
 RTAPI_MP_INT(priority, "real-time priority of the USB threads");
 
@@ -75,6 +84,7 @@ typedef struct {
 
     hal_s32_t   *state, *fault, *buffer_level, *buffer_count, *underruns, *skipped, *status_gap;
     hal_s32_t   status_gap_max;
+    hal_s32_t   delay_max[3];           /* us, see note_delay() */
 
     hal_u32_t   buffer_ms, grace_ms, step_high_us, step_low_us, dir_setup_us, dir_hold_us;
     hal_u32_t   max_rate, pwm_hz, disconnect_pulse_outputs, disconnect_pulse_ms;
@@ -130,14 +140,31 @@ static uint32_t mailbox_get(mailbox_t *m, item_t *item)
 
 static pthread_t reader_thread, sender_thread;
 static int reader_started, sender_started;
-static int quit;
+static int quit_sender, quit_reader;
 static sem_t new_frame;
 static pthread_mutex_t fd_lock = PTHREAD_MUTEX_INITIALIZER; /* between the two USB threads only */
 static int card_fd = -1;
 static uint32_t configs_sent;       /* config frames that really went out */
 static uint32_t frames_skipped;     /* frames that were replaced by a newer one before they went out */
 
-static int stopping(void) { return __atomic_load_n(&quit, __ATOMIC_ACQUIRE); }
+/* Real time between two things that should happen every ms, and how long USB took. If the card ever stops
+   because we went quiet, this tells who was late. Kept for the last 1 to 2 seconds, in us. */
+enum { D_SERVO, D_SENDER, D_USB, DELAYS };
+static int32_t delay_now[DELAYS], delay_before[DELAYS];
+
+static int64_t now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+static void note_delay(int who, int64_t us)
+{
+    if (us > 999999999) us = 999999999;
+    if (us > __atomic_load_n(&delay_now[who], __ATOMIC_RELAXED)) __atomic_store_n(&delay_now[who], us, __ATOMIC_RELAXED);
+    if (us > hal->delay_max[who]) hal->delay_max[who] = us;
+}
 
 static void sleep_ms(int ms)
 {
@@ -156,42 +183,166 @@ static int open_simulated(const char *path)
     return -1;
 }
 
-static int is_the_card(const char *hidraw)
+/* ---------- the card's USB endpoints ---------- */
+
+#define IN_URBS     4       /* always waiting for the next status frame */
+#define OUT_URBS    2       /* one on its way and one behind it. More would only make targets old */
+#define USB_ERRORS  200     /* this many in a row: open it again */
+
+typedef struct {
+    struct usbdevfs_urb urb;
+    uint8_t data[MC_FRAME_SIZE];
+    int     busy;               /* OUT only: the sender sets it, the reader clears it */
+    int     config;
+    int64_t since;
+} transfer_t;
+
+static transfer_t in_urb[IN_URBS], out_urb[OUT_URBS];
+static int direct;              /* card_fd is usbfs. Otherwise the simulated card or hidraw */
+static int usb_interface, in_ep, out_ep;
+static sem_t out_done;
+static int64_t last_sent;       /* 0 = nothing yet since the card was opened */
+
+static int sysfs_number(const char *dev, const char *what, int base)
 {
-    char path[300], line[200];
-    int found = 0;
-    snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/uevent", hidraw);
+    char path[400], text[32] = "";
+    snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/%s", dev, what);
     FILE *f = fopen(path, "re");
-    if (!f) return 0;
-    while (fgets(line, sizeof(line), f))
-        if (strncasecmp(line, USB_ID, strlen(USB_ID)) == 0) found = 1;
+    if (!f) return -1;
+    char *ok = fgets(text, sizeof(text), f);
     fclose(f);
-    return found;
+    return ok ? (int)strtol(text, NULL, base) : -1;
+}
+
+/* Which interface and endpoints: the first HID one with interrupt endpoints both ways */
+static int find_endpoints(int fd)
+{
+    uint8_t d[1024];
+    ssize_t n = read(fd, d, sizeof(d));
+    int hid = 0;
+    usb_interface = in_ep = out_ep = -1;
+    for (ssize_t i = 0; i + 2 <= n && d[i] >= 2 && i + d[i] <= n; i += d[i])
+    {
+        if (d[i + 1] == USB_DT_INTERFACE && d[i] >= USB_DT_INTERFACE_SIZE)
+        {
+            hid = d[i + 5] == USB_CLASS_HID && d[i + 3] == 0;
+            if (hid) { usb_interface = d[i + 2]; in_ep = out_ep = -1; }
+        }
+        else if (d[i + 1] == USB_DT_ENDPOINT && d[i] >= USB_DT_ENDPOINT_SIZE && hid && (d[i + 3] & 3) == USB_ENDPOINT_XFER_INT)
+        {
+            if (d[i + 2] & USB_DIR_IN) in_ep = d[i + 2];
+            else out_ep = d[i + 2];
+        }
+        if (in_ep >= 0 && out_ep >= 0) return 1;
+    }
+    return 0;
+}
+
+static int submit(int fd, transfer_t *t, int ep)
+{
+    memset(&t->urb, 0, sizeof(t->urb));
+    t->urb.type          = USBDEVFS_URB_TYPE_INTERRUPT;
+    t->urb.endpoint      = ep;
+    t->urb.buffer        = t->data;
+    t->urb.buffer_length = MC_FRAME_SIZE;
+    return ioctl(fd, USBDEVFS_SUBMITURB, &t->urb) == 0;
+}
+
+static int open_direct(void)
+{
+    static int complained = 0;
+    char path[64] = "";
+    struct dirent *e;
+    DIR *d = opendir("/sys/bus/usb/devices");
+    while (d && (e = readdir(d)))
+        if (sysfs_number(e->d_name, "idVendor", 16) == USB_VENDOR && sysfs_number(e->d_name, "idProduct", 16) == USB_PRODUCT)
+            snprintf(path, sizeof(path), "/dev/bus/usb/%03d/%03d", sysfs_number(e->d_name, "busnum", 10),
+                     sysfs_number(e->d_name, "devnum", 10));
+    if (d) closedir(d);
+    if (!path[0]) { complained = 0; return -1; }
+
+    const char *problem = NULL;
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) problem = errno == EACCES ? "no permission. Is the udev rule installed?" : strerror(errno);
+    else if (!find_endpoints(fd)) problem = "it has no HID interface with two interrupt endpoints";
+    else
+    {
+        /* takes it away from usbhid */
+        struct usbdevfs_disconnect_claim claim = {.interface = usb_interface};
+        if (ioctl(fd, USBDEVFS_DISCONNECT_CLAIM, &claim) < 0) problem = strerror(errno);
+    }
+    if (!problem)
+    {
+        for (int i = 0; i < IN_URBS && !problem; i++)
+            if (!submit(fd, &in_urb[i], in_ep)) problem = strerror(errno);
+    }
+    if (!problem) { complained = 0; return fd; }
+    if (fd >= 0) close(fd);
+    /* it can fail once or twice while the card is still starting */
+    if (++complained == 5) rtapi_print_msg(RTAPI_MSG_ERR, NAME ": can't open the card at %s: %s\n", path, problem);
+    return -1;
+}
+
+static void close_direct(int fd)
+{
+    /* back to usbhid, for programs that use /dev/hidraw */
+    struct usbdevfs_ioctl connect = {.ifno = usb_interface, .ioctl_code = USBDEVFS_CONNECT};
+    ioctl(fd, USBDEVFS_RELEASEINTERFACE, &usb_interface);   /* cancels everything that's still waiting */
+    ioctl(fd, USBDEVFS_IOCTL, &connect);
+    close(fd);
+    for (int i = 0; i < OUT_URBS; i++) __atomic_store_n(&out_urb[i].busy, 0, __ATOMIC_RELEASE);
+    sem_post(&out_done);
 }
 
 static int open_card(void)
 {
-    static int complained = 0;
-    char path[300] = "";
-
     if (strncmp(device, "sim:", 4) == 0) return open_simulated(device + 4);
+    if (device[0]) return open(device, O_RDWR | O_CLOEXEC);
+    return open_direct();
+}
 
-    if (device[0]) snprintf(path, sizeof(path), "%s", device);
-    else
+static void frame_came_in(item_t *item, const uint8_t *raw, int *first)
+{
+    if (*first) { *first = 0; return; }     /* it can be old, from before we opened the device */
+    memcpy(item->raw, raw, MC_FRAME_SIZE);
+    mailbox_put(&from_card, item);
+}
+
+/* The simulated card and hidraw. Returns when the card is gone */
+static void read_plain(int fd, item_t *item, int *first)
+{
+    uint8_t raw[64];
+    if (read(fd, raw, sizeof(raw)) != MC_FRAME_SIZE) *first = -1;
+    else frame_came_in(item, raw, first);
+}
+
+/* Everything that's finished, both ways. *first = -1 when the card is gone */
+static void read_direct(int fd, item_t *item, int *first)
+{
+    static int errors;
+    struct usbdevfs_urb *u;
+
+    while (ioctl(fd, USBDEVFS_REAPURBNDELAY, &u) == 0)
     {
-        DIR *d = opendir("/sys/class/hidraw");
-        struct dirent *e;
-        while (d && (e = readdir(d)))
-            if (strncmp(e->d_name, "hidraw", 6) == 0 && is_the_card(e->d_name))
-                snprintf(path, sizeof(path), "/dev/%s", e->d_name);
-        if (d) closedir(d);
-        if (!path[0]) return -1;
+        transfer_t *t = (transfer_t *)u;    /* urb is its first member */
+        int out = t >= out_urb && t < out_urb + OUT_URBS;
+
+        if (u->status == 0) errors = 0;
+        else if (u->status == -ENODEV || u->status == -ESHUTDOWN || ++errors > USB_ERRORS) { errors = 0; *first = -1; return; }
+        if (u->status == -EPIPE) { unsigned ep = u->endpoint; ioctl(fd, USBDEVFS_CLEAR_HALT, &ep); }
+
+        if (out)
+        {
+            note_delay(D_USB, now_us() - t->since);
+            if (u->status == 0 && t->config) __atomic_add_fetch(&configs_sent, 1, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->busy, 0, __ATOMIC_RELEASE);
+            sem_post(&out_done);
+            continue;
+        }
+        if (u->status == 0 && u->actual_length == MC_FRAME_SIZE) frame_came_in(item, t->data, first);
+        if (!submit(fd, t, in_ep)) { *first = -1; return; }
     }
-    int fd = open(path, O_RDWR | O_CLOEXEC);
-    if (fd >= 0) complained = 0;
-    else if (errno == EACCES && !complained++)
-        rtapi_print_msg(RTAPI_MSG_ERR, NAME ": no permission to open %s. Is the udev rule installed?\n", path);
-    return fd;
+    if (errno != EAGAIN && errno != EINTR) *first = -1;
 }
 
 static void *reader(void *arg)
@@ -199,50 +350,87 @@ static void *reader(void *arg)
     item_t item;
     memset(&item, 0, sizeof(item));
 
-    while (!stopping())
+    while (!__atomic_load_n(&quit_reader, __ATOMIC_ACQUIRE))
     {
         int fd = open_card();
         if (fd < 0) { sleep_ms(200); continue; }
+        int usb = !device[0];
 
         pthread_mutex_lock(&fd_lock);
-        card_fd = fd;
+        card_fd   = fd;
+        direct    = usb;
+        last_sent = 0;
         pthread_mutex_unlock(&fd_lock);
         item.session++;
 
-        int first = 1; /* it can be old, from before we opened the device */
-        while (!stopping())
+        int first = 1;      /* -1 = the card is gone */
+        while (first >= 0 && !__atomic_load_n(&quit_reader, __ATOMIC_ACQUIRE))
         {
-            struct pollfd p = {.fd = fd, .events = POLLIN};
+            struct pollfd p = {.fd = fd, .events = usb ? POLLOUT : POLLIN};    /* usbfs: 'out' means something finished */
             int r = poll(&p, 1, 100);
-            if (r < 0 && errno == EINTR) continue;
-            if (r == 0) continue;
-            if (r < 0 || !(p.revents & POLLIN)) break;
-            uint8_t raw[64];
-            if (read(fd, raw, sizeof(raw)) != MC_FRAME_SIZE) break;
-            if (first) { first = 0; continue; }
-            memcpy(item.raw, raw, MC_FRAME_SIZE);
-            mailbox_put(&from_card, &item);
+            if (r == 0 || (r < 0 && errno == EINTR)) continue;
+            if (r < 0 || !(p.revents & p.events)) break;
+            if (usb) read_direct(fd, &item, &first);
+            else     read_plain(fd, &item, &first);
         }
-        /* while quitting, the sender still needs it */
-        if (stopping()) break;
 
         pthread_mutex_lock(&fd_lock);
         card_fd = -1;
+        if (usb) close_direct(fd);
+        else close(fd);
         pthread_mutex_unlock(&fd_lock);
-        close(fd);
     }
     return NULL;
 }
 
-static int send_frame(const uint8_t *frame)
+static transfer_t *free_transfer(void)
 {
-    uint8_t raw[1 + MC_FRAME_SIZE] = {0};
-    int good = 0;
-    memcpy(raw + 1, frame, MC_FRAME_SIZE);
+    for (int i = 0; i < OUT_URBS; i++) if (!__atomic_load_n(&out_urb[i].busy, __ATOMIC_ACQUIRE)) return &out_urb[i];
+    return NULL;
+}
+
+/* USB is behind: wait until there's room. After that, the newest frame goes out */
+static void wait_for_room(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_nsec += 100000000;
+    if (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
+    while (!free_transfer()) if (sem_timedwait(&out_done, &t) && errno != EINTR) break;
+}
+
+static void send_frame(const uint8_t *frame)
+{
+    int config = frame[offsetof(mc_config_t, frame_type)] == MC_FRAME_CONFIG;
+
     pthread_mutex_lock(&fd_lock);
-    if (card_fd >= 0) good = write(card_fd, raw, sizeof(raw)) == sizeof(raw);
+    if (card_fd >= 0)
+    {
+        int64_t t = now_us();
+        if (last_sent) note_delay(D_SENDER, t - last_sent);
+        last_sent = t;
+        if (direct)
+        {
+            transfer_t *u = free_transfer();
+            if (u)
+            {
+                memcpy(u->data, frame, MC_FRAME_SIZE);
+                u->config = config;
+                u->since  = t;
+                __atomic_store_n(&u->busy, 1, __ATOMIC_RELEASE);
+                if (!submit(card_fd, u, out_ep)) __atomic_store_n(&u->busy, 0, __ATOMIC_RELEASE);
+            }
+        }
+        else
+        {
+            uint8_t raw[1 + MC_FRAME_SIZE] = {0};
+            memcpy(raw + 1, frame, MC_FRAME_SIZE);
+            if (write(card_fd, raw, sizeof(raw)) == sizeof(raw) && config) __atomic_add_fetch(&configs_sent, 1, __ATOMIC_RELEASE);
+            note_delay(D_USB, now_us() - t);
+        }
+    }
     pthread_mutex_unlock(&fd_lock);
-    return good; /* a lost card is the reader's business */
+    /* a lost card is the reader's business */
 }
 
 static void *sender(void *arg)
@@ -255,16 +443,16 @@ static void *sender(void *arg)
     for (;;)
     {
         while (sem_wait(&new_frame) && errno == EINTR) { }
+        wait_for_room();
         while (sem_trywait(&new_frame) == 0) { }        /* late: only the newest one counts */
-        if (stopping()) break;
+        if (__atomic_load_n(&quit_sender, __ATOMIC_ACQUIRE)) break;
 
         uint32_t n = mailbox_get(&to_card, &item);
         if (n == 0 || n == last) continue;
         if (last && n - last > 1) __atomic_add_fetch(&frames_skipped, n - last - 1, __ATOMIC_RELAXED);
         last = n;
         memcpy(f.raw, item.raw, sizeof(f.raw));
-        if (send_frame(f.raw) && f.header.frame_type == MC_FRAME_CONFIG)
-            __atomic_add_fetch(&configs_sent, 1, __ATOMIC_RELEASE);
+        send_frame(f.raw);
     }
 
     /* LinuxCNC is closing: stop the axes and switch everything off */
@@ -275,9 +463,11 @@ static void *sender(void *arg)
     for (int i = 0; i < 20; i++)
     {
         f.motion.seq = ++seq;
-        if (!send_frame(f.raw)) break;
+        wait_for_room();
+        send_frame(f.raw);
         sleep_ms(1);
     }
+    sleep_ms(5);        /* the last ones are still on their way */
     return NULL;
 }
 
@@ -429,9 +619,31 @@ static void check_link(int new_status)
     else if (link_state == LINK_READY) ready_ms++;
 }
 
+static int recent_delay(int who)       /* ms */
+{
+    int32_t us = __atomic_load_n(&delay_now[who], __ATOMIC_RELAXED);
+    if (delay_before[who] > us) us = delay_before[who];
+    if (who == D_USB && direct)         /* and what still hasn't arrived */
+        for (int i = 0; i < OUT_URBS; i++)
+            if (__atomic_load_n(&out_urb[i].busy, __ATOMIC_ACQUIRE) && now_us() - out_urb[i].since > us) us = now_us() - out_urb[i].since;
+    return us / 1000;
+}
+
+static void check_delays(void)          /* every ms */
+{
+    static int64_t last;
+    static int count;
+    int64_t t = now_us();
+    if (last) note_delay(D_SERVO, t - last);
+    last = t;
+    if (++count < 1000) return;
+    count = 0;
+    for (int i = 0; i < DELAYS; i++) delay_before[i] = __atomic_exchange_n(&delay_now[i], 0, __ATOMIC_RELAXED);
+}
+
 static void check_enabled(void)
 {
-    char text[120];
+    char text[250];
     if (!enabled) return;
     enabled_ms++;
 
@@ -445,6 +657,12 @@ static void check_enabled(void)
         case MC_STATE_STOPPING:
         case MC_STATE_FAULT:
             snprintf(text, sizeof(text), "the card stopped, %s", fault_name(status.last_fault));
+            if (status.last_fault == MC_FAULT_DISCONNECTED)
+            {
+                size_t n = strlen(text);
+                snprintf(text + n, sizeof(text) - n, " (longest pause just now: LinuxCNC %d ms, sending %d ms, USB %d ms)",
+                         recent_delay(D_SERVO), recent_delay(D_SENDER), recent_delay(D_USB));
+            }
             set_fault(text);
             return;
         default:
@@ -463,6 +681,7 @@ static void motioncard_read(void *arg, long period)
         refuse = 1;
     }
 
+    check_delays();
     uint32_t n = mailbox_get(&from_card, &item);
     int new_status = n && n != status_number;
     if (new_status)
@@ -655,6 +874,9 @@ static int make_pins(void)
     PIN(s32, HAL_OUT, hal->skipped,       "frames-skipped");
     PIN(s32, HAL_OUT, hal->status_gap,    "status-gap");
     PARAM(s32, HAL_RW, hal->status_gap_max, "status-gap-max");
+    PARAM(s32, HAL_RW, hal->delay_max[D_SERVO],  "servo-pause-max-us");
+    PARAM(s32, HAL_RW, hal->delay_max[D_SENDER], "sending-pause-max-us");
+    PARAM(s32, HAL_RW, hal->delay_max[D_USB],    "usb-time-max-us");
     PARAM(float, HAL_RW, hal->pwm_scale,  "pwm-scale");
     PARAM(u32, HAL_RW, hal->buffer_ms,    "buffer-ms");
     PARAM(u32, HAL_RW, hal->grace_ms,     "grace-ms");
@@ -673,12 +895,12 @@ static int make_pins(void)
 
 static void stop_threads(void)
 {
-    __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
+    /* the sender first: its last frames need the reader */
+    __atomic_store_n(&quit_sender, 1, __ATOMIC_RELEASE);
     sem_post(&new_frame);
     if (sender_started) pthread_join(sender_thread, NULL);
+    __atomic_store_n(&quit_reader, 1, __ATOMIC_RELEASE);
     if (reader_started) pthread_join(reader_thread, NULL);
-    if (card_fd >= 0) close(card_fd);
-    card_fd = -1;
 }
 
 int rtapi_app_main(void)
@@ -705,6 +927,7 @@ int rtapi_app_main(void)
     *hal->state   = -1;
 
     sem_init(&new_frame, 0, 0);
+    sem_init(&out_done, 0, 0);
     reader_started = start_thread(&reader_thread, reader, "reader") == 0;
     sender_started = start_thread(&sender_thread, sender, "sender") == 0;
     if (!reader_started || !sender_started)

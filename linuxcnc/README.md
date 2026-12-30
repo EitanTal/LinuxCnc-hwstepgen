@@ -18,6 +18,10 @@ The `real` tests switch the card's step, direction and output pins: no motors an
 `test-mill.sh` also switches the Pi's own pins 38 and 40: no relays.
 
 The USB frame format is in `../protocol/`, shared with the firmware. Each computer needs a udev
-rule to open the card, `/etc/udev/rules.d/99-motioncard.rules`:
+rule to open the card: copy `install/99-motioncard.rules` to `/etc/udev/rules.d/`.
 
-    SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="575a", MODE="0660", GROUP="plugdev"
+The driver takes the card away from Linux's HID driver and uses its USB endpoints directly, so there
+is no `/dev/hidraw` for it while LinuxCNC runs. `test.sh usb` tests that part without a card.
+
+If the card stops with `DISCONNECTED`, the message tells who was late: LinuxCNC, the sending thread or USB.
+The longest ever are in `servo-pause-max-us`, `sending-pause-max-us` and `usb-time-max-us`.

@@ -59,7 +59,7 @@ Setting enable to 0 stops the card right away. It drops the buffer and slows dow
 
 **Reboot detection:** any one of these means the card restarted: state is `UNCONFIGURED`, `uptime_ms` went down, or the USB device vanished. The position is then lost: the count restarts at 0. The driver re-bases its offset so the feedback doesn't jump, and tells the user to zero the axes again. The card is powered from USB, so pulling the cable is a reboot too, and the axes stop dead.
 
-The driver treats 25 ms without a status frame as a lost card. If only the link was lost, `uptime_ms` keeps rising and the count is still good.
+The driver treats 50 ms without a status frame as a lost card. (It was 25. Linux can hold status frames back for over 20 ms, see below.) The card's own limit for missing targets doesn't change. If only the link was lost, `uptime_ms` keeps rising and the count is still good.
 
 ## 5. Limits
 Set by the driver in the config frame, so they can live in the INI. The card rounds times up to its 3.125 us tick.
@@ -93,14 +93,14 @@ The card sends a status frame every millisecond, even if it hears nothing. The f
 While the card isn't enabled, `seq` in the status is simply the last one it received.
 
 ## Following error: a correction
-The briefing says to raise `FERROR` on A to about 3. **That's too low.** It assumed 4 ms of delay. It's now about 22 ms normally, and near 40 ms during a 16 ms stall.
+The briefing says to raise `FERROR` on A to about 3. **That's too low.** It assumed 4 ms of delay. It's now about 22 ms normally, and up to 72 ms if the status frames stop for the full 50 ms that the driver allows.
 
 | | `FERROR` | `MIN_FERROR` |
 |---|---|---|
-| X, Y, Z (now 1 and 0.25) | 2 | 1 |
-| A (now 1 and 0.25) | 30 | 3 |
+| X, Y, Z (now 1 and 0.25) | 4 | 2 |
+| A (now 1 and 0.25) | 50 | 8 |
 
-Calculated from the INI's speeds and accelerations, not measured. These settings leave at least 17% margin at 42 ms. The delay doesn't bend the path, because all axes are late by the same amount.
+Calculated from the INI's speeds and accelerations, not measured. These settings leave at least 11% margin at 72 ms. The delay doesn't bend the path, because all axes are late by the same amount.
 
 Feed the card's real position to `motor-pos-fb`, without correcting for the delay. A probe touch and the position then belong to the same instant.
 
@@ -112,3 +112,10 @@ The delay makes the tool stop later after a touch: about 0.02 mm at 50 mm/min an
     G10 L20 P0 Z[#<PlateThickness> + #<_z> - #5063]
 
 Not tested yet. Try it in the simulator first, then on the machine.
+
+If a touch happens while the status frames are held back, LinuxCNC hears of it late, and the recorded position is off by up to the length of the gap: about 0.02 mm at 50 mm/min for 23 ms.
+
+## Gaps in the status frames
+Seen on the development Pi on 2026-12-29: no status frame for 22 and 23 ms, about twice in 75 s. The likely cause is Linux, **not yet proven**. After a USB error on a HID device, the kernel's `usbhid` driver waits 13 ms before it asks for data again, and logs nothing (`hid_io_error()` in `drivers/hid/usbhid/hid-core.c`). With the kernel's 4 ms clock tick that becomes 16 to 20 ms, plus the failed attempts.
+
+Only the frames from the card are affected, not the targets to the card. So these gaps don't need a bigger `buffer_ms`, and the earlier 16 ms round trips may have been the same thing.

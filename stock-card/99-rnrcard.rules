@@ -1,0 +1,3 @@
+# Stock RNR ECO MOTION 2.0 card, for the experimental driver in /home/pi/claudecnc/stock-card
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="a720", ATTR{idProduct}=="f803", MODE="0660", GROUP="plugdev"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="a720", ATTRS{idProduct}=="f803", MODE="0660", GROUP="plugdev"

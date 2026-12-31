@@ -125,9 +125,9 @@ def tests(m, sim, log):
     check(until(lambda: pin('pyvcp.card-ok-led') and pin('pyvcp.estop-released-led'), 2), 'panel: card and e-stop lights green')
     time.sleep(1)
     check(m.on(), 'machine on')
-    check(pin('hal_pi_gpio.pin-38-out') and not pin('hal_pi_gpio.pin-40-out'), 'pulse on the power-on relay')
+    check(pin('hal_pi_gpio.pin-11-out') and not pin('hal_pi_gpio.pin-12-out'), 'pulse on the power-on relay')
     time.sleep(0.5)
-    check(not pin('hal_pi_gpio.pin-38-out'), 'and it ends')
+    check(not pin('hal_pi_gpio.pin-11-out'), 'and it ends')
 
     print('2. Moves')
     m.c.mode(linuxcnc.MODE_MANUAL)
@@ -169,7 +169,7 @@ def tests(m, sim, log):
     time.sleep(0.6)
     halcmd('sets', 'estop-released', '0')
     check(m.off_within(0.5), 'the machine goes off')
-    check(pin('hal_pi_gpio.pin-40-out'), 'pulse on the power-off relay')
+    check(pin('hal_pi_gpio.pin-12-out'), 'pulse on the power-off relay')
     check(until(lambda: m.poll().task_state == linuxcnc.STATE_ESTOP, 1), 'LinuxCNC shows e-stop')
     check(until(lambda: pin('motioncard.state') == 1, 1) and pin('motioncard.last-fault') == 0, 'the card slowed down and stands still')
     m.on()
@@ -216,7 +216,7 @@ def tests(m, sim, log):
     m.mdi('G4 P0.1')
     halcmd('setp', 'constant.1.value', '5')
     halcmd('setp', 'constant.0.value', '2')
-    check(m.off_within(4) and until(lambda: pin('hal_pi_gpio.pin-40-out'), 0.3), 'the machine goes off, pulse on the power-off relay')
+    check(m.off_within(4) and until(lambda: pin('hal_pi_gpio.pin-12-out'), 0.3), 'the machine goes off, pulse on the power-off relay')
 
 
 def main():

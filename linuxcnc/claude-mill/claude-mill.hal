@@ -3,7 +3,7 @@
 loadrt [KINS]KINEMATICS
 loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS
 loadrt motioncard
-loadrt hal_pi_gpio dir=786432 exclude=66322431
+loadrt hal_pi_gpio dir=98304 exclude=67010559
 loadrt edge count=2
 loadrt time count=2
 loadrt timedelay count=2
@@ -122,15 +122,15 @@ net card-ready        motioncard.ready => and2.2.in1
 net motion-allowed    and2.2.out => motion.enable
 
 
-# ---------- Drive power: relays on the Pi's own pins 38 (on) and 40 (off) ----------
+# ---------- Drive power: relays on the Pi's own pins 11 (on) and 12 (off). +5V: pin 2, GND: pin 9 ----------
 
 setp edge.0.in-edge FALSE
 setp edge.1.in-edge TRUE
 setp edge.0.out-width-ns 400000000
 setp edge.1.out-width-ns 400000000
 net machine-is-enabled => edge.0.in edge.1.in
-net on-signal   edge.0.out => hal_pi_gpio.pin-38-out
-net off-signal  edge.1.out => hal_pi_gpio.pin-40-out
+net on-signal   edge.0.out => hal_pi_gpio.pin-11-out
+net off-signal  edge.1.out => hal_pi_gpio.pin-12-out
 
 # Auto power-off after 5 minutes idle: timeout-signal goes away from second 300 to 303.
 # prog-running is TRUE while the program is idle. The name comes from the old config

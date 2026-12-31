@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures the delays between LinuxCNC's real-time system and the motion card.
 
-  python3 usb-delay-test.py [seconds]     normally 300
+  python3 usb-delay-test.py [seconds]     normally 600
 
 The card is told to stand still the whole time: no steps, all outputs off.
 Uses LinuxCNC's real-time system and the real driver, but not the rest of LinuxCNC.
@@ -107,8 +107,18 @@ def measure(seconds, log):
             sampler.wait()
         last_fault = halcmd('getp', 'motioncard.last-fault')
         underruns = halcmd('getp', 'motioncard.underruns')
+        errors = halcmd('getp', 'motioncard.usb-errors')
+        pauses = [int(halcmd('getp', 'motioncard.%s-pause-max-us' % w) or 0) / 1000 for w in ('servo', 'sending', 'usb')]
         cost = [halcmd('getp', 'motioncard.%s.tmax' % f) for f in ('read', 'write')]
         report(data, last_fault, underruns, cost, seconds)
+        say('LONGEST PAUSES     LinuxCNC %.1f ms, sending %.1f ms, USB %.1f ms. USB errors: %s' % (*pauses, errors))
+        log.flush()
+        for line in read(log.name).splitlines():
+            if 'motioncard' in line:
+                say('  ' + line)
+        kernel = subprocess.run('dmesg | grep -iE "usb|xhci|thrott|voltage" | tail -8', shell=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, universal_newlines=True).stdout
+        say('Last USB messages from Linux:\n' + (kernel or '  none, or not allowed to look'))
         os.remove(data)
         return True
     finally:
@@ -181,7 +191,7 @@ def report(path, last_fault, underruns, cost, wanted):
 
 def main():
     args = [a for a in sys.argv[1:] if a != '--wait']
-    seconds = int(args[0]) if args else 300
+    seconds = int(args[0]) if args else 600
     if subprocess.call(['pidof', 'rtapi_app', 'milltask'], stdout=subprocess.DEVNULL) == 0:
         print('LinuxCNC is running. Close it first.')
         return

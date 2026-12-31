@@ -82,7 +82,7 @@ typedef struct {
     hal_float_t *pwm;
     hal_float_t pwm_scale;
 
-    hal_s32_t   *state, *fault, *buffer_level, *buffer_count, *underruns, *skipped, *status_gap;
+    hal_s32_t   *state, *fault, *buffer_level, *buffer_count, *underruns, *skipped, *status_gap, *usb_errors, *usb_last_error, *usb_row_max, *usb_errors_out;
     hal_s32_t   status_gap_max;
     hal_s32_t   delay_max[3];           /* us, see note_delay() */
 
@@ -149,8 +149,16 @@ static uint32_t frames_skipped;     /* frames that were replaced by a newer one 
 
 /* Real time between two things that should happen every ms, and how long USB took. If the card ever stops
    because we went quiet, this tells who was late. Kept for the last 1 to 2 seconds, in us. */
-enum { D_SERVO, D_SENDER, D_USB, DELAYS };
+enum { D_SERVO, D_SENDER, D_USB, DELAYS };       /* D_USB: how long nothing arrived at the card */
 static int32_t delay_now[DELAYS], delay_before[DELAYS];
+static int32_t errors_out, errors_in;           /* transfers that failed, ever */
+static int32_t errors_out_before[2], errors_in_before[2];
+static int     last_error;
+static int32_t out_row, out_row_max;            /* frames to the card that failed in a row. Same thread as last_delivered, except refused ones */
+static int64_t last_delivered;                  /* 0 = nothing yet since the card was opened. One thread at a time uses it: the reader for USB, the sender for the rest */
+
+/* A frame for the card went out, or failed */
+static void delivered(int64_t since, int status);
 
 static int64_t now_us(void)
 {
@@ -170,6 +178,23 @@ static void sleep_ms(int ms)
 {
     struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
     nanosleep(&t, NULL);
+}
+
+static void delivered(int64_t since, int status)
+{
+    int64_t t = now_us(), last = last_delivered;
+    if (status)
+    {
+        last_error = status;
+        __atomic_add_fetch(&errors_out, 1, __ATOMIC_RELAXED);
+        if (++out_row > out_row_max) out_row_max = out_row;
+        return;
+    }
+    /* counted from when there was something to send, so a late sender isn't blamed on USB */
+    if (last && since > last) last = since;
+    if (last) note_delay(D_USB, t - last);
+    last_delivered = t;
+    out_row = 0;
 }
 
 static int open_simulated(const char *path)
@@ -327,13 +352,14 @@ static void read_direct(int fd, item_t *item, int *first)
         transfer_t *t = (transfer_t *)u;    /* urb is its first member */
         int out = t >= out_urb && t < out_urb + OUT_URBS;
 
+        if (u->status && !out) { last_error = u->status; __atomic_add_fetch(&errors_in, 1, __ATOMIC_RELAXED); }
         if (u->status == 0) errors = 0;
         else if (u->status == -ENODEV || u->status == -ESHUTDOWN || ++errors > USB_ERRORS) { errors = 0; *first = -1; return; }
         if (u->status == -EPIPE) { unsigned ep = u->endpoint; ioctl(fd, USBDEVFS_CLEAR_HALT, &ep); }
 
         if (out)
         {
-            note_delay(D_USB, now_us() - t->since);
+            delivered(t->since, u->status);
             if (u->status == 0 && t->config) __atomic_add_fetch(&configs_sent, 1, __ATOMIC_RELEASE);
             __atomic_store_n(&t->busy, 0, __ATOMIC_RELEASE);
             sem_post(&out_done);
@@ -360,6 +386,7 @@ static void *reader(void *arg)
         card_fd   = fd;
         direct    = usb;
         last_sent = 0;
+        last_delivered = 0;
         pthread_mutex_unlock(&fd_lock);
         item.session++;
 
@@ -418,15 +445,20 @@ static void send_frame(const uint8_t *frame)
                 u->config = config;
                 u->since  = t;
                 __atomic_store_n(&u->busy, 1, __ATOMIC_RELEASE);
-                if (!submit(card_fd, u, out_ep)) __atomic_store_n(&u->busy, 0, __ATOMIC_RELEASE);
+                if (!submit(card_fd, u, out_ep))        /* Linux didn't take it */
+                {
+                    delivered(t, -errno);
+                    __atomic_store_n(&u->busy, 0, __ATOMIC_RELEASE);
+                }
             }
         }
         else
         {
             uint8_t raw[1 + MC_FRAME_SIZE] = {0};
             memcpy(raw + 1, frame, MC_FRAME_SIZE);
-            if (write(card_fd, raw, sizeof(raw)) == sizeof(raw) && config) __atomic_add_fetch(&configs_sent, 1, __ATOMIC_RELEASE);
-            note_delay(D_USB, now_us() - t);
+            int good = write(card_fd, raw, sizeof(raw)) == sizeof(raw);
+            if (good && config) __atomic_add_fetch(&configs_sent, 1, __ATOMIC_RELEASE);
+            delivered(t, good ? 0 : -errno);
         }
     }
     pthread_mutex_unlock(&fd_lock);
@@ -638,14 +670,20 @@ static void check_delays(void)          /* every ms */
     last = t;
     if (++count < 1000) return;
     count = 0;
+    errors_out_before[0] = errors_out_before[1];
+    errors_in_before[0]  = errors_in_before[1];
+    errors_out_before[1] = __atomic_load_n(&errors_out, __ATOMIC_RELAXED);
+    errors_in_before[1]  = __atomic_load_n(&errors_in, __ATOMIC_RELAXED);
     for (int i = 0; i < DELAYS; i++) delay_before[i] = __atomic_exchange_n(&delay_now[i], 0, __ATOMIC_RELAXED);
 }
 
+static int64_t reserve_full;            /* when the card last had most of its buffer */
+
 static void check_enabled(void)
 {
-    char text[250];
+    char text[400];
     if (!enabled) return;
-    enabled_ms++;
+    if (!enabled_ms++ || status.buffer_level + 4u >= hal->buffer_ms) reserve_full = now_us();
 
     switch (status.state)
     {
@@ -660,8 +698,11 @@ static void check_enabled(void)
             if (status.last_fault == MC_FAULT_DISCONNECTED)
             {
                 size_t n = strlen(text);
-                snprintf(text + n, sizeof(text) - n, " (longest pause just now: LinuxCNC %d ms, sending %d ms, USB %d ms)",
-                         recent_delay(D_SERVO), recent_delay(D_SENDER), recent_delay(D_USB));
+                snprintf(text + n, sizeof(text) - n, " (longest pause just now: LinuxCNC %d ms, sending %d ms, USB %d ms. "
+                         "USB errors to card %d, from card %d, last %d. Reserve gone in %d ms)",
+                         recent_delay(D_SERVO), recent_delay(D_SENDER), recent_delay(D_USB),
+                         errors_out - errors_out_before[0], errors_in - errors_in_before[0], last_error,
+                         (int)((now_us() - reserve_full) / 1000));
             }
             set_fault(text);
             return;
@@ -726,6 +767,10 @@ static void motioncard_read(void *arg, long period)
     *hal->buffer_level = up ? status.buffer_level : 0;
     *hal->buffer_count = up ? status.buffer_count : 0;
     *hal->skipped      = __atomic_load_n(&frames_skipped, __ATOMIC_RELAXED);
+    *hal->usb_errors   = __atomic_load_n(&errors_out, __ATOMIC_RELAXED) + __atomic_load_n(&errors_in, __ATOMIC_RELAXED);
+    *hal->usb_errors_out = __atomic_load_n(&errors_out, __ATOMIC_RELAXED);
+    *hal->usb_row_max  = out_row_max;
+    *hal->usb_last_error = last_error;
     *hal->status_gap   = up ? status_age : 0;
     if (up && (hal_s32_t)status_age > hal->status_gap_max) hal->status_gap_max = status_age;
 }
@@ -876,7 +921,11 @@ static int make_pins(void)
     PARAM(s32, HAL_RW, hal->status_gap_max, "status-gap-max");
     PARAM(s32, HAL_RW, hal->delay_max[D_SERVO],  "servo-pause-max-us");
     PARAM(s32, HAL_RW, hal->delay_max[D_SENDER], "sending-pause-max-us");
-    PARAM(s32, HAL_RW, hal->delay_max[D_USB],    "usb-time-max-us");
+    PARAM(s32, HAL_RW, hal->delay_max[D_USB],    "usb-pause-max-us");
+    PIN(s32, HAL_OUT, hal->usb_errors,    "usb-errors");
+    PIN(s32, HAL_OUT, hal->usb_errors_out, "usb-errors-to-card");
+    PIN(s32, HAL_OUT, hal->usb_row_max,   "usb-errors-in-a-row");
+    PIN(s32, HAL_OUT, hal->usb_last_error, "usb-last-error");
     PARAM(float, HAL_RW, hal->pwm_scale,  "pwm-scale");
     PARAM(u32, HAL_RW, hal->buffer_ms,    "buffer-ms");
     PARAM(u32, HAL_RW, hal->grace_ms,     "grace-ms");

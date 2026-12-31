@@ -330,7 +330,7 @@ def test_faults(h, sim):
     print('9. Cable out for half a second')
     lost_and_back(h, sim, 'unplug 500', 'unplugged', False)
     text = h.messages()
-    check('Zero the axes again' in text and 'DISCONNECTED' in text and 'no answer' in text, 'the messages say what happened')
+    check('home again' in text and 'DISCONNECTED' in text and 'no answer' in text, 'the messages say what happened')
 
 
 def test_usb_errors(h, sim):

@@ -611,7 +611,7 @@ static void take_status(const item_t *item)
     if (rebooted)
     {
         lost_link("the card restarted");
-        rtapi_print_msg(RTAPI_MSG_ERR, NAME ": the card restarted, so its position is lost. Zero the axes again.\n");
+        rtapi_print_msg(RTAPI_MSG_ERR, NAME ": the card restarted, so its position is lost. Go back to your start point and home again.\n");
         *hal->position_lost = 1;
     }
     status         = f.status;
@@ -928,7 +928,7 @@ static int make_pins(void)
     PIN(s32, HAL_OUT, hal->usb_last_error, "usb-last-error");
     PARAM(float, HAL_RW, hal->pwm_scale,  "pwm-scale");
     PARAM(u32, HAL_RW, hal->buffer_ms,    "buffer-ms");
-    PARAM(u32, HAL_RW, hal->grace_ms,     "grace-ms");
+    PARAM(u32, HAL_RW, hal->grace_ms,     "coast-ms");
     PARAM(u32, HAL_RW, hal->step_high_us, "step-high-us");
     PARAM(u32, HAL_RW, hal->step_low_us,  "step-low-us");
     PARAM(u32, HAL_RW, hal->dir_setup_us, "dir-setup-us");

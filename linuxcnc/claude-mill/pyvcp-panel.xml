@@ -1,134 +1,25 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<pyvcp>
-        <vbox>
-                <relief>RIDGE</relief>
-                <bd>6</bd>
-                <hbox>
-                        <label>
-                                <text>"Motion card: "</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <led>
-                                <halpin>"card-ok-led"</halpin>
-                                <size>20</size>
-                                <on_color>"green"</on_color>
-                                <off_color>"red"</off_color>
-                        </led>
-                </hbox>
-                <hbox>
-                        <label>
-                                <text>"E-stop button: "</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <led>
-                                <halpin>"estop-released-led"</halpin>
-                                <size>20</size>
-                                <on_color>"green"</on_color>
-                                <off_color>"red"</off_color>
-                        </led>
-                </hbox>
-                <label>
-                        <text>"Spindle Speed:"</text>
-                        <font>("Helvetica",20)</font>
-                </label>
-                <bar>
-                        <halpin>"spindle-speed"</halpin>
-                        <max_>24000</max_>
-                </bar>
-                <label>
-                        <text>"Probe:"</text>
-                        <font>("Helvetica",20)</font>
-                </label>
-                <hbox>
-                        <label>
-                                <text>"             "</text>
-                                <font>("Helvetica",20)</font>
-                        </label>
-                        <led>
-                                <halpin>"spindle-at-speed-led"</halpin>
-                                <size>30</size>
-                                <on_color>"green"</on_color>
-                                <off_color>"red"</off_color>
-                        </led>
-                </hbox>
-                <hbox>
-                        <relief>RAISED</relief>
-                        <bd>5</bd>
-                        <button>
-                                <halpin>"touchplate"</halpin>
-                                <text>"Probe Touchplate"</text>
-                                <font>('Fixed',14)</font>
-                        </button>
-                </hbox>
-                <hbox>
-                        <label>
-                                <text>"Run Time"</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <u32>
-                                <halpin>"time-hours"</halpin>
-                                <font>("Helvetica",14)</font>
-                                <format>"2d"</format>
-                        </u32>
-                        <label>
-                                <text>":"</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <u32>
-                                <halpin>"time-minutes"</halpin>
-                                <font>("Helvetica",14)</font>
-                                <format>"2d"</format>
-                        </u32>
-                        <label>
-                                <text>":"</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <u32>
-                                <halpin>"time-seconds"</halpin>
-                                <font>("Helvetica",14)</font>
-                                <format>"2d"</format>
-                        </u32>
-                </hbox>
-                <hbox>
-                        <label>
-                                <text>"Idle Time"</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <u32>
-                                <halpin>"time-hours-off"</halpin>
-                                <font>("Helvetica",14)</font>
-                                <format>"2d"</format>
-                        </u32>
-                        <label>
-                                <text>":"</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <u32>
-                                <halpin>"time-minutes-off"</halpin>
-                                <font>("Helvetica",14)</font>
-                                <format>"2d"</format>
-                        </u32>
-                        <label>
-                                <text>":"</text>
-                                <font>("Helvetica",14)</font>
-                        </label>
-                        <u32>
-                                <halpin>"time-seconds-off"</halpin>
-                                <font>("Helvetica",14)</font>
-                                <format>"2d"</format>
-                        </u32>
-                </hbox>
-                <hbox>
-                        <label>
-                                <text>"Card restarted, zero the axes:"</text>
-                                <font>("Helvetica",12)</font>
-                        </label>
-                        <led>
-                                <halpin>"position-lost-led"</halpin>
-                                <size>20</size>
-                                <on_color>"red"</on_color>
-                                <off_color>"gray"</off_color>
-                        </led>
-                </hbox>
-        </vbox>
-</pyvcp>
+<pyvcp><vbox>
+<labelframe text="Status"><font>("Helvetica",10)</font><relief>GROOVE</relief><bd>2</bd>
+<table>
+<tablerow/><led><halpin>"card-ok-led"</halpin><size>18</size><on_color>"green"</on_color><off_color>"red"</off_color></led><tablesticky sticky="w"/><label><text>"Motion card"</text><font>("Helvetica",12)</font></label><tablesticky sticky="e"/>
+<tablerow/><led><halpin>"estop-released-led"</halpin><size>18</size><on_color>"green"</on_color><off_color>"red"</off_color></led><tablesticky sticky="w"/><label><text>"E-stop"</text><font>("Helvetica",12)</font></label><tablesticky sticky="e"/>
+<tablerow/><led><halpin>"probe-led"</halpin><size>18</size><on_color>"yellow"</on_color><off_color>"gray"</off_color></led><tablesticky sticky="w"/><label><text>"Probe touching"</text><font>("Helvetica",12)</font></label><tablesticky sticky="e"/>
+</table>
+</labelframe>
+<labelframe text="Spindle"><font>("Helvetica",10)</font><relief>GROOVE</relief><bd>2</bd>
+<vbox><bar><halpin>"spindle-speed"</halpin><max_>24000</max_><format>"5.0f"</format><canvas_width>190</canvas_width><bar_width>150</bar_width></bar>
+<table>
+<tablerow/><led><halpin>"spindle-waiting-led"</halpin><size>18</size><on_color>"yellow"</on_color><off_color>"gray"</off_color></led><tablesticky sticky="w"/><label><text>"Waiting for speed"</text><font>("Helvetica",12)</font></label><tablesticky sticky="e"/>
+</table></vbox>
+</labelframe>
+<labelframe text="Time"><font>("Helvetica",10)</font><relief>GROOVE</relief><bd>2</bd>
+<table>
+<tablerow/><tablesticky sticky="w"/><label><text>"Run"</text><font>("Helvetica",12)</font><width>5</width><anchor>"w"</anchor></label><hbox><u32><halpin>"run-hours"</halpin><font>("Helvetica",12)</font><format>"d"</format></u32><label><text>":"</text><font>("Helvetica",12)</font></label><u32><halpin>"run-minutes"</halpin><font>("Helvetica",12)</font><format>"02d"</format></u32><label><text>":"</text><font>("Helvetica",12)</font></label><u32><halpin>"run-seconds"</halpin><font>("Helvetica",12)</font><format>"02d"</format></u32></hbox>
+<tablerow/><tablesticky sticky="w"/><label><text>"Idle"</text><font>("Helvetica",12)</font><width>5</width><anchor>"w"</anchor></label><hbox><u32><halpin>"idle-hours"</halpin><font>("Helvetica",12)</font><format>"d"</format></u32><label><text>":"</text><font>("Helvetica",12)</font></label><u32><halpin>"idle-minutes"</halpin><font>("Helvetica",12)</font><format>"02d"</format></u32><label><text>":"</text><font>("Helvetica",12)</font></label><u32><halpin>"idle-seconds"</halpin><font>("Helvetica",12)</font><format>"02d"</format></u32></hbox>
+</table>
+</labelframe>
+<labelframe text="Set Z"><font>("Helvetica",10)</font><relief>GROOVE</relief><bd>2</bd>
+<vbox><button><halpin>"home-z"</halpin><text>"Home Z at..."</text><font>("Helvetica",12)</font><width>16</width></button><button><halpin>"probe-z"</halpin><text>"Probe Z"</text><font>("Helvetica",12)</font><width>16</width></button></vbox>
+</labelframe>
+</vbox></pyvcp>

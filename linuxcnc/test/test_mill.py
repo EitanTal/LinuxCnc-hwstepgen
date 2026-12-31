@@ -53,6 +53,27 @@ def pin(name):
     return {'TRUE': True, 'FALSE': False}[v] if v in ('TRUE', 'FALSE') else float(v)
 
 
+def dialog(number=None):
+    """Answers the helper's question with a number, or closes its message. False if there is none"""
+    find = """
+        proc all {w} { set r [list $w]; foreach c [winfo children $w] { set r [concat $r [all $c]] }; return $r }
+        set found 0
+        foreach w [all .] {
+            if {$w ne "." && [winfo ismapped $w]} {
+                if {{%s} ne {} && [winfo class $w] eq "Entry"} { $w insert 0 {%s}; set found 1; after 50 [list event generate $w <Return>]; focus -force $w }
+                if {{%s} eq {} && [string match "*.ok" $w]} { set found 1; after 50 [list $w invoke] }
+            }
+        }
+        set found""" % ((number or '',) * 3)
+    import Tkinter
+    root = Tkinter.Tk()
+    root.withdraw()
+    try:
+        return str(root.tk.call('send', 'mill-helper', find)) == '1'
+    finally:
+        root.destroy()
+
+
 def until(test, seconds):
     end = time.time() + seconds
     while time.time() < end:
@@ -121,7 +142,7 @@ def tests(m, sim, log):
     print('1. Starting')
     check(until(lambda: pin('motioncard.in-1-not'), 5), 'nothing on IN1 reads as e-stop not pressed')
     check(until(lambda: pin('motioncard.ready') and pin('iocontrol.0.emc-enable-in'), 5), 'card ready, e-stop chain closed')
-    check(until(lambda: subprocess.call('halcmd -s show pin pyvcp.position-lost-led | grep -q pyvcp', shell=True) == 0, 10), 'the panel is there')
+    check(until(lambda: subprocess.call('halcmd -s show pin mill-helper.home-z | grep -q home-z', shell=True) == 0, 10), 'the panel is there')
     check(until(lambda: pin('pyvcp.card-ok-led') and pin('pyvcp.estop-released-led'), 2), 'panel: card and e-stop lights green')
     time.sleep(1)
     check(m.on(), 'machine on')
@@ -157,12 +178,73 @@ def tests(m, sim, log):
     check(not pin('motioncard.out-1') and pin('motioncard.pwm') == 0, 'M5: both off')
 
     print('4. Touch plate')
-    done = m.mdi('O <touch_plate_z> CALL', 40)
-    z0 = m.poll().g5x_offset[2] + m.s.g92_offset[2]
-    error = z0 - (TOUCH_AT - 15.10)
-    check(done and abs(error) < 0.003, 'the macro runs, and Z0 is %.4f mm off' % error)
-    m.mdi('G10 L2 P0 Z0')
+    halcmd('unlinkp', 'pyvcp.probe-z')         # we press them ourselves
+    halcmd('unlinkp', 'pyvcp.home-z')
+    counts = lambda: pin('motioncard.2.position-cmd')
+    def press(name, seconds):
+        n = pin('mill-helper.result')
+        halcmd('sets', name, '1')
+        time.sleep(0.2)
+        halcmd('sets', name, '0')
+        return until(lambda: pin('mill-helper.result') == n + 1, seconds)
+    m.mdi('G10 L20 P1 Z3')      # a leftover touch-off
+    done = press('probe-z', 40)
+    time.sleep(1)
+    z = m.poll().joint_actual_position[2]
+    above = counts() - TOUCH_AT
+    check(done and abs(above - 10) < 0.05, 'touched twice, and stands %.3f mm above the plate' % above)
+    check(abs(z - above - 15.10) < 0.003, 'Z0 is under the plate, %.4f mm off' % (z - above - 15.10))
+    check(not any(m.s.g5x_offset) and not any(m.s.g92_offset), 'machine coordinates only: no offsets')
+    check(pin('ini.2.home') == 0 and pin('ini.2.home_offset') == 0, 'the normal Home is 0 again')
+    check(m.mdi('G0 Z20') and m.at(0, 0, 20, 0), 'and moves are absolute')
+
+    print('   Home Z at...')
+    at = counts()
+    halcmd('sets', 'ask-home-z', '1')
+    time.sleep(1)
+    halcmd('sets', 'ask-home-z', '0')
+    check(dialog('12.7'), 'it asks for the number')
+    until(lambda: abs(m.poll().joint_actual_position[2] - 12.7) < 0.001, 5)
+    time.sleep(1)
+    check(m.at(0, 0, 12.7, 0) and abs(counts() - at) < 0.001, 'Z is %.3f now, and it did not move' % m.poll().joint_actual_position[2])
+    m.c.mode(linuxcnc.MODE_MANUAL)
+    m.c.wait_complete(2)
+    m.c.teleop_enable(0)
+    m.c.wait_complete(2)
+    m.c.home(2)
+    time.sleep(2)
+    check(m.at(0, 0, 0, 0) and abs(counts() - at) < 0.001, 'the normal Home makes it 0, and it did not move')
+
+    print('   The probe never touches')
+    halcmd('unlinkp', 'comp.0.out')
+    halcmd('sets', 'probe-open', '1')
+    halcmd('sets', 'probe-z', '1')
+    time.sleep(0.2)
+    halcmd('sets', 'probe-z', '0')
+    time.sleep(1)
+    m.c.abort()                 # Esc
+    time.sleep(2.5)
+    shown = dialog()
+    time.sleep(0.5)
+    check(shown, 'and it says so')
+    check(m.poll().joint_actual_position[2] < 0 and 910 not in m.s.gcodes, 'Z keeps its numbers, and moves are absolute again')
+    halcmd('net', 'probe-open', 'comp.0.out')
     m.mdi('G90 G0 Z0')
+
+    print('   Waiting for the spindle')
+    m.start('M3 S12000')
+    m.c.wait_complete(5)
+    t = time.time()
+    m.c.mdi('G1 X5 F1400')
+    time.sleep(0.5)
+    waiting = pin('pyvcp.spindle-waiting-led') and abs(m.poll().joint_actual_position[0]) < 0.001
+    check(waiting and until(lambda: abs(m.poll().joint_actual_position[0]) > 0.01, 8) and 4 < time.time() - t < 6, 'the first cutting move starts after %.1f s' % (time.time() - t))
+    m.c.wait_complete(5)
+    check(not pin('pyvcp.spindle-waiting-led'), 'the light is off')
+    t = time.time()
+    m.mdi('G1 X0 F1400')
+    check(time.time() - t < 2, 'the next one starts straight away')
+    m.mdi('M5')
 
     print('5. E-stop button while moving')
     m.start('G0 X40 Y20')
@@ -206,11 +288,10 @@ def tests(m, sim, log):
         check(m.off_within(0.5), 'the machine goes off')
         check(until(lambda: m.poll().task_state == linuxcnc.STATE_ESTOP, 1), 'LinuxCNC shows e-stop')
         check(until(lambda: not pin('pyvcp.card-ok-led'), 0.5), 'panel: the card light is red')
-        check(until(lambda: pin('motioncard.ready'), 5) and pin('pyvcp.position-lost-led'), 'the card is back, and the "zero the axes" light is on')
+        check(until(lambda: pin('motioncard.ready'), 5) and pin('motioncard.position-lost'), 'the card is back, and says that it lost its position')
         time.sleep(0.3)
         check(not pin('motion.motion-enabled'), 'stays off')
         check(m.on() and m.mdi('G0 X0 Y0') and m.at(0, 0, 0, 0), 'reset and on: works')
-        check(not pin('pyvcp.position-lost-led'), 'the light goes out')
 
     print('7. Auto power-off (2 seconds instead of 5 minutes)')
     m.mdi('G4 P0.1')

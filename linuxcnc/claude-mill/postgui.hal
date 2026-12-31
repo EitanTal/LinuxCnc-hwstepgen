@@ -1,28 +1,27 @@
-# Loaded after the AXIS window and its panel. Made from the old GPIO configuration
+# Loaded after the AXIS window and its panel
 
-net spindle-cmd-rpm => pyvcp.spindle-speed
+# Lights
+net card-ok          => pyvcp.card-ok-led
+net estop-released   => pyvcp.estop-released-led
+net probe-in-not     => pyvcp.probe-led
+net spindle-waiting  => pyvcp.spindle-waiting-led
 
-# Touch plate button
-net cmd-touchplate halui.mdi-command-00 <= pyvcp.touchplate
+net spindle-cmd-rpm  => pyvcp.spindle-speed
 
-# Green while the probe isn't touching
-net probe-in => pyvcp.spindle-at-speed-led
+# "Home Z at..." and "Probe Z": mill-helper.py homes Z at a number. Both pins always get the same, or Z would move
+loadusr -Wn mill-helper python2 mill-helper.py
+net ask-home-z   pyvcp.home-z       => mill-helper.ask-home-z
+net probe-z      pyvcp.probe-z      => mill-helper.probe
+net probe-done   motion.digital-out-01 => mill-helper.done
+net probe-height motion.analog-out-00  => mill-helper.height
+net home-z       mill-helper.home-z => ini.2.home ini.2.home_offset
 
-# Green: the card is connected and has no fault
-net card-ok => pyvcp.card-ok-led
-
-# Green: the e-stop button isn't pressed. Without the card this means nothing
-net estop-released => pyvcp.estop-released-led
-
-# The card restarted and forgot its position. Goes off when the machine is switched on
-net position-lost motioncard.position-lost => pyvcp.position-lost-led
-
-# Run time and idle time
+# Run time and idle time. prog-running is TRUE while the program is idle
 net prog-running    halui.program.is-idle => not.2.in time.1.start
 net cycle-timer     not.2.out => time.0.start
-net cycle-seconds   time.0.seconds => pyvcp.time-seconds
-net cycle-minutes   time.0.minutes => pyvcp.time-minutes
-net cycle-hours     time.0.hours   => pyvcp.time-hours
-net cycle-seconds-1 time.1.seconds => pyvcp.time-seconds-off
-net cycle-minutes-1 time.1.minutes => pyvcp.time-minutes-off
-net cycle-hours-1   time.1.hours   => pyvcp.time-hours-off
+net cycle-seconds   time.0.seconds => pyvcp.run-seconds
+net cycle-minutes   time.0.minutes => pyvcp.run-minutes
+net cycle-hours     time.0.hours   => pyvcp.run-hours
+net cycle-seconds-1 time.1.seconds => pyvcp.idle-seconds
+net cycle-minutes-1 time.1.minutes => pyvcp.idle-minutes
+net cycle-hours-1   time.1.hours   => pyvcp.idle-hours

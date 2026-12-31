@@ -74,7 +74,7 @@ def measure(seconds, log):
         do('loadrt threads name1=servo-thread period1=1000000', load, 'loadrt sampler depth=16000 cfg=ssss',
            'net a motioncard.status-gap sampler.0.pin.0', 'net b motioncard.buffer-level sampler.0.pin.1',
            'net c motioncard.state sampler.0.pin.2', 'net d motioncard.frames-skipped sampler.0.pin.3',
-           'setp motioncard.buffer-ms %d' % BUFFER, 'setp motioncard.grace-ms %d' % GRACE,
+           'setp motioncard.buffer-ms %d' % BUFFER, 'setp motioncard.coast-ms %d' % GRACE,
            'addf motioncard.read servo-thread', 'addf motioncard.write servo-thread', 'addf sampler.0 servo-thread', 'start')
         if not until(lambda: halcmd('getp', 'motioncard.ready') == 'TRUE', 10):
             say('PROBLEM: the card is not ready. Is its USB cable plugged in?')

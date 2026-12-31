@@ -29,11 +29,18 @@ TEST_HAL = """
 unlinkp motioncard.in-1-not
 sets estop-released 1
 unlinkp motioncard.in-2-not
-loadrt comp
+loadrt comp count=2
 net zpos-fb => comp.0.in1
 setp comp.0.in0 %s
 net probe-open comp.0.out
 addf comp.0 servo-thread 3
+# noise on the probe wire: 50 Hz, touching a third of the time
+loadrt siggen
+setp siggen.0.frequency 50
+net noise siggen.0.sine => comp.1.in1
+setp comp.1.in0 -0.5
+addf siggen.0.update servo-thread 3
+addf comp.1 servo-thread 4
 """ % TOUCH_AT
 
 
@@ -228,8 +235,20 @@ def tests(m, sim, log):
     time.sleep(0.5)
     check(shown, 'and it says so')
     check(m.poll().joint_actual_position[2] < 0 and 910 not in m.s.gcodes, 'Z keeps its numbers, and moves are absolute again')
-    halcmd('net', 'probe-open', 'comp.0.out')
     m.mdi('G90 G0 Z0')
+
+    print('   Probe wire connected while not probing')
+    halcmd('sets', 'probe-open', '0')
+    check(until(lambda: pin('pyvcp.probe-led'), 1), 'touching: the light comes on')
+    check(not pin('motion.probe-input') and m.mdi('G0 X5') and m.at(5, 0, 0, 0), 'and LinuxCNC ignores it: moves work')
+    halcmd('net', 'probe-open', 'comp.1.out')
+    time.sleep(1)
+    raw, probe, light = [set(x) for x in zip(*[(pin('comp.1.out'), pin('motion.probe-input'), pin('pyvcp.probe-led')) for i in range(80)])]
+    check(raw == {True, False} and light == {False}, 'noise on the wire: the light stays off')
+    check(probe == {False}, 'and LinuxCNC never sees it')
+    halcmd('unlinkp', 'comp.1.out')
+    halcmd('net', 'probe-open', 'comp.0.out')
+    check(m.mdi('G0 X0') and m.at(0, 0, 0, 0), 'back to 0')
 
     print('   Waiting for the spindle')
     m.start('M3 S12000')

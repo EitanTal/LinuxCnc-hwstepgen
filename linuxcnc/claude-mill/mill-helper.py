@@ -24,6 +24,7 @@ h.newpin('ask-home-z', hal.HAL_BIT, hal.HAL_IN)     # button
 h.newpin('probe', hal.HAL_BIT, hal.HAL_IN)          # button
 h.newpin('done', hal.HAL_BIT, hal.HAL_IN)           # from probe_z.ngc: it touched
 h.newpin('height', hal.HAL_FLOAT, hal.HAL_IN)       # from probe_z.ngc: how far Z is above the touch now
+h.newpin('listen', hal.HAL_BIT, hal.HAL_OUT)        # LinuxCNC ignores the probe except while this is on
 h.newpin('home-z', hal.HAL_FLOAT, hal.HAL_OUT)
 h.newpin('result', hal.HAL_S32, hal.HAL_OUT)        # counts up when Z was homed. For the tests
 
@@ -117,10 +118,14 @@ def probe():
         return
     if not mdi('M65 P1') or not until(lambda: not h['done'], 1):
         return say('Could not start. Nothing changed.')
-    touched = mdi('o<probe_z> call', 120) and h['done']
+    h['listen'] = True
+    try:
+        touched = mdi('o<probe_z> call', 120) and h['done']
+    finally:
+        h['listen'] = False
     height = h['height']
     s.poll()
-    if s.task_state == linuxcnc.STATE_ON:       # also after Esc: listen to the probe again, and no relative moves
+    if s.task_state == linuxcnc.STATE_ON:       # also after Esc: back to normal, and no relative moves
         for code in ('M65 P0', 'M65 P1', 'G90'):
             mdi(code)
         mode(linuxcnc.MODE_MANUAL)

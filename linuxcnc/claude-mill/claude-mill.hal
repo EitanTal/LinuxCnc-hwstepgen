@@ -8,11 +8,12 @@ loadrt edge count=2
 loadrt time count=2
 loadrt timedelay count=3
 loadrt constant count=2
-loadrt not count=5
-loadrt and2 count=4
+loadrt not count=6
+loadrt and2 count=5
 loadrt mux2
 loadrt or2 count=2
 loadrt xor2
+loadrt debounce cfg=1
 
 
 ########################################################################
@@ -26,8 +27,7 @@ loadrt xor2
 #  The other way around: use motioncard.in-1
 net estop-released  <= motioncard.in-1-not
 
-#  Probe, IN2. Assumed: current flows while the probe touches.
-#  The other way around: use motioncard.in-2
+#  Probe, IN2: current flows while the probe touches. Confirmed on the machine, 2026-12-31
 net probe-open      <= motioncard.in-2-not
 
 #  Spindle speed, PWM. Assumed: the chip's pin high means spindle power.
@@ -52,8 +52,11 @@ addf not.0                   servo-thread
 addf and2.0                  servo-thread
 addf and2.1                  servo-thread
 addf and2.2                  servo-thread
+addf debounce.0              servo-thread
 addf or2.0                   servo-thread
 addf not.1                   servo-thread
+addf and2.4                  servo-thread
+addf not.5                   servo-thread
 
 addf motion-command-handler  servo-thread
 addf motion-controller       servo-thread
@@ -172,9 +175,20 @@ net spindle-waiting     not.4.out
 
 
 # ---------- Probe ----------
-# M64 P0 makes LinuxCNC ignore the probe, M65 P0 listens to it again
+# The long wire picks up noise, so the signal splits:
+#   to LinuxCNC: not filtered, but gated. It only listens while "Probe Z" runs (probe-listen, from mill-helper.py)
+#   to the light on the panel: always, but filtered
+# G38.2 from anywhere else never feels the plate!
+# Within probe_z.ngc, M64 P0 ignores the probe for a moment and M65 P0 listens to it again
 
 net probe-open     => or2.0.in0
 net probe-disable  motion.digital-out-00 => or2.0.in1
 net probe-in       or2.0.out => not.1.in
-net probe-in-not   not.1.out => motion.probe-input
+net probe-touched  not.1.out => and2.4.in0
+net probe-gated    and2.4.out => motion.probe-input
+
+# One count per servo period, so this is ms
+setp debounce.0.delay [PROBE]LIGHT_FILTER_MS
+net probe-open         => debounce.0.0.in
+net probe-open-light   debounce.0.0.out => not.5.in
+net probe-light        not.5.out

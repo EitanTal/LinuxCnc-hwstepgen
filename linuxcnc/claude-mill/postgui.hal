@@ -3,7 +3,7 @@
 # Lights
 net card-ok          => pyvcp.card-ok-led
 net estop-released   => pyvcp.estop-released-led
-net probe-in-not     => pyvcp.probe-led
+net probe-light      => pyvcp.probe-led
 net spindle-waiting  => pyvcp.spindle-waiting-led
 
 net spindle-cmd-rpm  => pyvcp.spindle-speed
@@ -12,6 +12,7 @@ net spindle-cmd-rpm  => pyvcp.spindle-speed
 loadusr -Wn mill-helper python2 mill-helper.py
 net ask-home-z   pyvcp.home-z       => mill-helper.ask-home-z
 net probe-z      pyvcp.probe-z      => mill-helper.probe
+net probe-listen mill-helper.listen => and2.4.in1
 net probe-done   motion.digital-out-01 => mill-helper.done
 net probe-height motion.analog-out-00  => mill-helper.height
 net home-z       mill-helper.home-z => ini.2.home ini.2.home_offset

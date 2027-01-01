@@ -7,7 +7,7 @@ out=${1:-$HOME/dropbox}/claude-mill-install
 rm -rf "$out"
 mkdir -p "$out/files"
 cp "$here/install.sh" "$here/uninstall.sh" "$out/"
-cp "$here/../build/motioncard.so" "$here/usb-delay-test.py" "$out/files/"
+cp "$here/../build/motioncard.so" "$here/usb-delay-test.py" "$here/update.sh" "$out/files/"
 cp -r "$here/../claude-mill" "$out/files/"
 cp "$here/99-motioncard.rules" "$out/files/"
 changed=; [ -n "$(git -C "$here" status --porcelain -- .. ../../protocol)" ] && changed=" plus changes that aren't in git yet"

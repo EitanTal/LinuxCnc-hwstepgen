@@ -11,7 +11,8 @@ read -rp "Take claude-mill and the motion card driver off this Pi? Type y and En
 [ "$answer" = y ] || { echo "Nothing was changed."; exit 1; }
 $SUDO rm -f "$modules/motioncard.so" "$R/etc/udev/rules.d/99-motioncard.rules"
 [ -z "$R" ] && sudo udevadm control --reload
-rm -f "$HOME/Desktop/claude-mill.desktop" "$HOME/Desktop/claude-mill-usb-test.desktop"
+rm -f "$HOME/Desktop/claude-mill.desktop" "$HOME/Desktop/claude-mill-update.desktop" "$HOME/Desktop/claude-mill-usb-test.desktop"
+[ -L "$HOME/Desktop/Dropbox" ] && rm -f "$HOME/Desktop/Dropbox"
 c=$HOME/linuxcnc/configs/claude-mill
 if [ -e "$c" ]; then
     mv "$c" "$c.removed-$(date +%Y-%m-%d-%H%M%S)"

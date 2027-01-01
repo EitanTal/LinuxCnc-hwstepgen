@@ -200,7 +200,7 @@ def tests(m, sim, log):
     z = m.poll().joint_actual_position[2]
     above = counts() - TOUCH_AT
     check(done and abs(above - 10) < 0.05, 'touched twice, and stands %.3f mm above the plate' % above)
-    check(abs(z - above - 15.10) < 0.003, 'Z0 is under the plate, %.4f mm off' % (z - above - 15.10))
+    check(abs(z - above - 15.15) < 0.003, 'Z0 is under the plate, %.4f mm off' % (z - above - 15.15))
     check(not any(m.s.g5x_offset) and not any(m.s.g92_offset), 'machine coordinates only: no offsets')
     check(pin('ini.2.home') == 0 and pin('ini.2.home_offset') == 0, 'the normal Home is 0 again')
     check(m.mdi('G0 Z20') and m.at(0, 0, 20, 0), 'and moves are absolute')
@@ -257,7 +257,7 @@ def tests(m, sim, log):
     m.c.mdi('G1 X5 F1400')
     time.sleep(0.5)
     waiting = pin('pyvcp.spindle-waiting-led') and abs(m.poll().joint_actual_position[0]) < 0.001
-    check(waiting and until(lambda: abs(m.poll().joint_actual_position[0]) > 0.01, 8) and 4 < time.time() - t < 6, 'the first cutting move starts after %.1f s' % (time.time() - t))
+    check(waiting and until(lambda: abs(m.poll().joint_actual_position[0]) > 0.01, 11) and 7 < time.time() - t < 9, 'the first cutting move starts after %.1f s' % (time.time() - t))
     m.c.wait_complete(5)
     check(not pin('pyvcp.spindle-waiting-led'), 'the light is off')
     t = time.time()

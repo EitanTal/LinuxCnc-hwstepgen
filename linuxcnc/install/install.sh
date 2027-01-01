@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs claude-mill on the machine's Pi: the motion card driver, the mill's configuration,
-# the access rule for the card, and two desktop icons. Run it as yourself, without sudo:
+# the access rule for the card, and the desktop icons. Run it as yourself, without sudo:
 #
 #     bash install.sh
 #
@@ -12,6 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 R=$TEST_ROOT
 SUDO=sudo; [ -n "$R" ] && SUDO=
 CONFIGS=$HOME/linuxcnc/configs
+DROPBOX=$HOME/linuxcnc/nc_files/dropbox
 RULE=$R/etc/udev/rules.d/99-motioncard.rules
 stop() { echo; echo "STOPPED: $*"; echo "Nothing was changed."; exit 1; }
 
@@ -40,7 +41,7 @@ echo "This will put:"
 echo "  the driver         in $modules/motioncard.so"
 echo "  the configuration  in $CONFIGS/claude-mill"
 echo "  the access rule    in $RULE"
-echo "  two icons          on the desktop: 'Claude Mill' and 'Claude Mill USB test'"
+echo "  icons              on the desktop: 'Claude Mill', 'Claude Mill update' and 'Dropbox'"
 [ -e "$CONFIGS/claude-mill" ] && echo "The claude-mill that's there now is kept, with today's date in its name."
 echo
 read -rp "Go ahead? Type y and Enter: " answer
@@ -64,7 +65,7 @@ if [ -e "$CONFIGS/claude-mill" ]; then
     mv "$CONFIGS/claude-mill" "$old"
 fi
 cp -r "$here/files/claude-mill" "$CONFIGS/claude-mill"
-cp "$here/files/usb-delay-test.py" "$here/files/version.txt" "$CONFIGS/claude-mill/"
+cp "$here/files/usb-delay-test.py" "$here/files/version.txt" "$here/files/update.sh" "$CONFIGS/claude-mill/"
 # the work offsets and the tool table belong to the machine, not to the installer
 [ -n "$old" ] && for f in linuxcnc.var tool.tbl; do [ -f "$old/$f" ] && cp -p "$old/$f" "$CONFIGS/claude-mill/"; done
 
@@ -79,20 +80,25 @@ Exec=linuxcnc $CONFIGS/claude-mill/claude-mill.ini
 Icon=linuxcncicon
 Terminal=false
 END
-cat > "$HOME/Desktop/claude-mill-usb-test.desktop" <<END
+cat > "$HOME/Desktop/claude-mill-update.desktop" <<END
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Claude Mill USB test
-Comment=Measures the USB delays. Nothing moves
-Exec=python3 $CONFIGS/claude-mill/usb-delay-test.py --wait
-Icon=utilities-terminal
+Name=Claude Mill update
+Comment=Downloads the newest version from Dropbox and installs it
+Exec=bash $CONFIGS/claude-mill/update.sh
+Icon=system-software-update
 Terminal=true
 END
-chmod +x "$HOME/Desktop/claude-mill.desktop" "$HOME/Desktop/claude-mill-usb-test.desktop"
+chmod +x "$HOME/Desktop/claude-mill.desktop" "$HOME/Desktop/claude-mill-update.desktop"
+# a link to the folder, unless something else has that name already
+if [ -d "$DROPBOX" ] && { [ -L "$HOME/Desktop/Dropbox" ] || [ ! -e "$HOME/Desktop/Dropbox" ]; }; then
+    ln -sfn "$DROPBOX" "$HOME/Desktop/Dropbox"
+fi
+rm -f "$HOME/Desktop/claude-mill-usb-test.desktop"      # earlier versions put it there
 
 echo
 echo "Installed."
 [ -n "$old" ] && echo "The previous one is in $old. Work offsets and tool table were taken over. Changes you made to other files weren't."
 if [ -z "$R" ] && ! id -nG | grep -qw plugdev; then echo "NOTE: $USER is not in the group plugdev, so LinuxCNC can't open the card yet. Tell Claude."; fi
-echo "Next: plug in the card (USB only) and double-click 'Claude Mill USB test'."
+echo "Next: double-click 'Claude Mill'."

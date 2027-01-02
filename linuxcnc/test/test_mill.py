@@ -3,6 +3,7 @@
 
   test_mill.py         with the simulated card
   test_mill.py real    with the real card. No motors and no relays!
+  test_mill.py center  only the four cubes that find the center, with the simulated card
 
 It uses a temporary copy of claude-mill/, with a pretend e-stop button and a pretend touch plate.
 """
@@ -21,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.realpath(HERE + '/../build')
 RTLIB = os.path.realpath(os.path.dirname(subprocess.check_output(['which', 'halcmd']).decode()) + '/../rtlib')
 REAL = sys.argv[1:] == ['real']
+CENTER = sys.argv[1:] == ['center']
 TOUCH_AT = -7.5
 failed = []
 
@@ -29,18 +31,41 @@ TEST_HAL = """
 unlinkp motioncard.in-1-not
 sets estop-released 1
 unlinkp motioncard.in-2-not
-loadrt comp count=2
+loadrt comp count=3
 net zpos-fb => comp.0.in1
 setp comp.0.in0 %s
 net probe-open comp.0.out
 addf comp.0 servo-thread 3
 # noise on the probe wire: 50 Hz, touching a third of the time
-loadrt siggen
+loadrt siggen names=siggen.0,bounce
 setp siggen.0.frequency 50
 net noise siggen.0.sine => comp.1.in1
 setp comp.1.in0 -0.5
 addf siggen.0.update servo-thread 3
 addf comp.1 servo-thread 4
+# pretend cube at the edges of a board: it touches outside of 4..12 in X and -9..-3 in Y, in motor positions
+loadrt wcomp count=2
+net xpos-fb => wcomp.0.in
+net ypos-fb => wcomp.1.in
+setp wcomp.0.min 4
+setp wcomp.0.max 12
+setp wcomp.1.min -9
+setp wcomp.1.max -3
+addf wcomp.0 servo-thread 3
+addf wcomp.1 servo-thread 3
+# the cube bounces: while it's pushed, the contact comes and goes
+setp bounce.frequency 150
+loadrt lut5 count=2
+net bounce bounce.sine => comp.2.in1
+net bounce-open comp.2.out => lut5.0.in-1 lut5.1.in-1
+net board-x wcomp.0.out => lut5.0.in-0
+net board-y wcomp.1.out => lut5.1.in-0
+setp lut5.0.function 0xe
+setp lut5.1.function 0xe
+addf bounce.update servo-thread 3
+addf comp.2 servo-thread 4
+addf lut5.0 servo-thread 7
+addf lut5.1 servo-thread 7
 """ % TOUCH_AT
 
 
@@ -145,6 +170,116 @@ class Mill:
         return until(lambda: all(abs(a - b) < 0.002 for a, b in zip(self.poll().joint_actual_position, position)), 0.5)
 
 
+def click(name):
+    """Clicks on a cube in the real panel"""
+    script = """
+        proc all {w} { set r [list $w]; foreach c [winfo children $w] { set r [concat $r [all $c]] }; return $r }
+        set r {}
+        foreach w [all .] { if {[winfo class $w] eq "Checkbutton" && [$w cget -image] eq "cube"} { lappend r $w } }
+        [lindex $r %d] invoke
+        llength $r""" % ['y-plus', 'x-minus', 'x-plus', 'y-minus'].index(name)
+    import Tkinter
+    root = Tkinter.Tk()
+    root.withdraw()
+    try:
+        assert str(root.tk.call('send', 'axis', script)) == '4'
+    finally:
+        root.destroy()
+    time.sleep(0.25)
+
+
+def messages():
+    """The errors that LinuxCNC's window shows"""
+    script = """
+        proc all {w} { set r [list $w]; foreach c [winfo children $w] { set r [concat $r [all $c]] }; return $r }
+        set r {}
+        foreach w [all .] { if {![catch {$w cget -text} t] && [string match -nocase "*probe*trip*" $t]} { lappend r $t } }
+        join $r " / " """
+    import Tkinter
+    root = Tkinter.Tk()
+    root.withdraw()
+    try:
+        return str(root.tk.call('send', 'axis', script))
+    finally:
+        root.destroy()
+
+
+def center(m):
+    print('   Center of the board')
+    motor = lambda j: pin('motioncard.%d.position-cmd' % j)
+    names = ['x-plus', 'y-minus', 'x-minus', 'y-plus']
+    pressed = lambda: [n for n in names if pin('pyvcp.probe-' + n)]
+    def cube(w):
+        halcmd('unlinkp', cube.now)
+        halcmd('net', 'probe-open', w)
+        cube.now = w
+    cube.now = 'comp.0.out'
+    still = lambda: until(lambda: m.poll().interp_state == linuxcnc.INTERP_IDLE and m.s.task_mode == linuxcnc.MODE_MANUAL, 15)
+    def find(name):
+        cube('lut5.0.out' if name[0] == 'x' else 'lut5.1.out')
+        j, n = 'xy'.index(name[0]), pin('mill-helper.result')
+        t0 = time.time()
+        click(name)
+        last, moved, begin, t = motor(j), t0, None, t0
+        while t < t0 + 15:
+            time.sleep(0.005)
+            now, t = motor(j), time.time()
+            if now != last:
+                begin, moved, last = begin or t, t, now
+            m.poll()
+            if begin and t > moved + 0.03 and m.s.task_mode == linuxcnc.MODE_MANUAL and not pin('mill-helper.listen') and (name != names[3] or not pressed()):
+                break
+        times.append((begin - t0, t - moved))
+        time.sleep(0.5)
+    times = []
+    m.mdi('G0 X6 Y-5')
+    m.mdi('G10 L20 P1 X1 Y1')       # a leftover touch-off
+    n = pin('mill-helper.result')
+    find(names[0])
+    find(names[1])
+    check(pressed() == names[:2], 'two sides found: their buttons stay pressed')
+    click(names[0])
+    check(pressed() == names[1:2], 'a click lets one out again')
+    find(names[0])
+    m.c.teleop_enable(0)
+    m.c.wait_complete(2)
+    m.c.home(0)                     # homing in between doesn't matter
+    time.sleep(0.5)
+    find(names[2])
+    check(pressed() == names[:3] and pin('mill-helper.result') == n, 'three sides: nothing homed yet')
+    find(names[3])
+    good = until(lambda: pin('mill-helper.result') == n + 1 and not pressed(), 8)
+    time.sleep(0.5)
+    # 500 mm/min is 0.0083 mm per servo period. The pretend cube bounces, so a touch
+    # can be seen a few periods late, and the middle moves by half of that
+    off = [motor(j) - c - m.poll().joint_actual_position[j] for j, c in ((0, 8), (1, -6))]
+    check(good and all(abs(o) < 0.03 for o in off), 'the fourth: 0 is in the center, X %.4f Y %.4f mm off, and all buttons come out' % tuple(off))
+    print('         from the click to the move, and from the stop until he can go on: ' + ', '.join('%.2f %.2f' % t for t in times))
+    said = messages()
+    check(not said, 'a bouncing cube is no problem ' + repr(said))
+    check(all(t < 0.35 for b, t in times[:-1]) and times[-1][1] < 1.5, 'he can go on soon after each touch')
+    check(not any(pin('ini.%d.%s' % (j, k)) for j in (0, 1) for k in ('home', 'home_offset')), 'the normal Home is 0 again')
+    check(not any(m.s.g5x_offset) and m.mdi('G0 X0 Y0') and abs(motor(0) - 8) < 0.03 and abs(motor(1) + 6) < 0.03, 'no offsets, and G0 X0 Y0 goes to the center')
+    cube('lut5.0.out')
+    click('x-minus')
+    time.sleep(0.3)
+    click('y-plus')                 # too early
+    still()
+    time.sleep(1.5)
+    check(pressed() == ['x-minus'] and abs(motor(1) + 6) < 0.03, 'a second click during the move: comes out, and Y does not move')
+    m.c.state(linuxcnc.STATE_OFF)
+    check(until(lambda: not pressed(), 3), 'switched off: forgets, and the button comes out')
+    m.on()
+    m.mdi('M3 S12000')
+    at = motor(0)
+    click('x-minus')
+    time.sleep(1)
+    check(dialog() and until(lambda: not pressed(), 3) and motor(0) == at, 'spindle on: refuses, nothing moves, and the button comes out')
+    m.mdi('M5')
+    cube('comp.0.out')
+    m.mdi('G0 X0 Y0')
+
+
 def tests(m, sim, log):
     print('1. Starting')
     check(until(lambda: pin('motioncard.in-1-not'), 5), 'nothing on IN1 reads as e-stop not pressed')
@@ -167,6 +302,8 @@ def tests(m, sim, log):
         until(lambda: m.poll().homed[j], 2)
     check(all(m.poll().homed[:4]), 'homed where it stands')
     time.sleep(4)       # the AXIS window changes modes by itself when everything is homed. That cancels a move
+    if CENTER:
+        return center(m)
     check(m.mdi('G21 G90 G0 X30 Y-20 Z5 A180') and m.at(30, -20, 5, 180), 'G0 X30 Y-20 Z5 A180')
     check(m.mdi('G2 X30 Y-20 I-10 J0 F1400') and m.at(30, -20, 5, 180), 'a full circle at F1400')
     check(m.mdi('G0 X0 Y0 Z0 A0') and m.at(0, 0, 0, 0), 'and back')
@@ -249,6 +386,8 @@ def tests(m, sim, log):
     halcmd('unlinkp', 'comp.1.out')
     halcmd('net', 'probe-open', 'comp.0.out')
     check(m.mdi('G0 X0') and m.at(0, 0, 0, 0), 'back to 0')
+
+    center(m)
 
     print('   Waiting for the spindle')
     m.start('M3 S12000')

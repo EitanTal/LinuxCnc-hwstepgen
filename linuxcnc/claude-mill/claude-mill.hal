@@ -8,8 +8,8 @@ loadrt edge count=2
 loadrt time count=2
 loadrt timedelay count=3
 loadrt constant count=2
-loadrt not count=6
-loadrt and2 count=5
+loadrt not count=7
+loadrt and2 count=6
 loadrt mux2
 loadrt or2 count=2
 loadrt xor2
@@ -53,8 +53,10 @@ addf and2.0                  servo-thread
 addf and2.1                  servo-thread
 addf and2.2                  servo-thread
 addf debounce.0              servo-thread
-addf or2.0                   servo-thread
 addf not.1                   servo-thread
+addf or2.0                   servo-thread
+addf not.6                   servo-thread
+addf and2.5                  servo-thread
 addf and2.4                  servo-thread
 addf not.5                   servo-thread
 
@@ -181,11 +183,16 @@ net spindle-waiting     not.4.out
 # G38.2 from anywhere else never feels the plate!
 # Within probe_z.ngc, M64 P0 ignores the probe for a moment and M65 P0 listens to it again
 
-net probe-open     => or2.0.in0
-net probe-disable  motion.digital-out-00 => or2.0.in1
-net probe-in       or2.0.out => not.1.in
-net probe-touched  not.1.out => and2.4.in0
-net probe-gated    and2.4.out => motion.probe-input
+net probe-disable  motion.digital-out-00 => not.6.in
+net probe-enable   not.6.out  => and2.5.in0
+net probe-gate     and2.5.out => and2.4.in1
+
+# The first touch holds until the gate closes (probe-gated goes back into or2.0). Without this, a cube that bounces
+# while the bit slows down is a second touch, and LinuxCNC says "Probe tripped during non-probe move"
+net probe-open     => not.1.in
+net probe-touched  not.1.out  => or2.0.in0
+net probe-held     or2.0.out  => and2.4.in0
+net probe-gated    and2.4.out => or2.0.in1 motion.probe-input
 
 # One count per servo period, so this is ms
 setp debounce.0.delay [PROBE]LIGHT_FILTER_MS

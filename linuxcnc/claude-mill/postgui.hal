@@ -8,14 +8,28 @@ net spindle-waiting  => pyvcp.spindle-waiting-led
 
 net spindle-cmd-rpm  => pyvcp.spindle-speed
 
-# "Home Z at..." and "Probe Z": mill-helper.py homes Z at a number. Both pins always get the same, or Z would move
+# "Home Z at..." and "Probe Z": mill-helper.py homes at a number. Both ini pins always get the same, or the axis would move
 loadusr -Wn mill-helper python2 mill-helper.py
 net ask-home-z   pyvcp.home-z       => mill-helper.ask-home-z
 net probe-z      pyvcp.probe-z      => mill-helper.probe
-net probe-listen mill-helper.listen => and2.4.in1
+net probe-listen mill-helper.listen => and2.5.in1
 net probe-done   motion.digital-out-01 => mill-helper.done
 net probe-height motion.analog-out-00  => mill-helper.height
 net home-z       mill-helper.home-z => ini.2.home ini.2.home_offset
+
+# The center of the board: the cube at all four edges
+net home-x       mill-helper.home-x => ini.0.home ini.0.home_offset
+net home-y       mill-helper.home-y => ini.1.home ini.1.home_offset
+net xpos-cmd     => mill-helper.motor-x
+net ypos-cmd     => mill-helper.motor-y
+net probe-x-minus  pyvcp.probe-x-minus => mill-helper.probe-x-minus
+net probe-x-plus   pyvcp.probe-x-plus  => mill-helper.probe-x-plus
+net probe-y-minus  pyvcp.probe-y-minus => mill-helper.probe-y-minus
+net probe-y-plus   pyvcp.probe-y-plus  => mill-helper.probe-y-plus
+net release-x-minus mill-helper.release-x-minus => pyvcp.probe-x-minus.changepin
+net release-x-plus mill-helper.release-x-plus => pyvcp.probe-x-plus.changepin
+net release-y-minus mill-helper.release-y-minus => pyvcp.probe-y-minus.changepin
+net release-y-plus mill-helper.release-y-plus => pyvcp.probe-y-plus.changepin
 
 # Run time and idle time. prog-running is TRUE while the program is idle
 net prog-running    halui.program.is-idle => not.2.in time.1.start

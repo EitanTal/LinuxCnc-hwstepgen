@@ -4,7 +4,7 @@ o<probe_z> sub
 #<SecondProbe> = 50     (mm/min, the one that counts)
 #<Up>          = 1000   (mm/min, to make room afterwards)
 #<Range>       = 50     (mm, gives up when it hasn't touched after this)
-#<Lift>        = 1.0    (mm, up before the second touch)
+#<Lift>        = 0.5    (mm, up before the second touch)
 #<Clear>       = 10.0   (mm, up at the end, to take the plate away)
 
 G21
@@ -15,15 +15,13 @@ G38.2 Z[0 - #<Range>] F#<FirstProbe>
 M64 P0                  (ignore the probe, or we can't move up)
 G4 P0.1
 G1 Z#<Lift>
-M65 P0
 G4 P0.1
+M65 P0
 G38.2 Z[0 - 2 * #<Lift>] F#<SecondProbe>
 
 M64 P0
 G4 P0.1
 G1 Z#<Clear> F#<Up>
-M65 P0
-G4 P0.1
 G90
 M68 E0 Q[#<_z> - #5063] (how far we are above the touch)
 M64 P1                  (it worked)

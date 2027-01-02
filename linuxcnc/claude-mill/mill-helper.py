@@ -1,9 +1,13 @@
 #!/usr/bin/env python2
-"""The panel's buttons that home Z: "Home Z at..." and "Probe Z".
+"""The panel's buttons "Home Z at...", "Probe Z", and the four cubes that find the center of the board.
 
-Homing here means: the place where Z stands now is number X. Nothing moves, and there are no work offsets.
-LinuxCNC takes the number from ini.2.home and ini.2.home_offset, which are 0 except while we use them.
-Both must always be the same: if not, Z moves after homing.
+Homing here means: the place where an axis stands now is number X. Nothing moves, and there are no work offsets.
+LinuxCNC takes the number from ini.N.home and ini.N.home_offset, which are 0 except while we use them.
+Both must always be the same: if not, the axis moves after homing.
+
+The center: the cube stands on the board, flush with its edge, and the bit touches it from the inside. Then the
+same at the other three edges, in any order. The middle between opposite touches becomes 0. The cube's width and the bit's diameter
+don't matter. We remember the touches in motor positions, which homing doesn't change.
 """
 import os
 import time
@@ -13,20 +17,28 @@ import tkSimpleDialog
 import hal
 import linuxcnc
 
-Z = 2
+AXES = 'xyz'
+X, Y, Z = 0, 1, 2
+SIDES = ('minus', 'plus')
 ini = linuxcnc.ini(os.environ['INI_FILE_NAME'])
 PLATE = float(ini.find('PROBE', 'PLATE_THICKNESS'))
-LOWEST, HIGHEST = [float(ini.find('JOINT_2', k)) for k in ('MIN_LIMIT', 'MAX_LIMIT')]
+LIMITS = [[float(ini.find('JOINT_%d' % j, k)) for k in ('MIN_LIMIT', 'MAX_LIMIT')] for j in (X, Y, Z)]
 c, s = linuxcnc.command(), linuxcnc.stat()
 
 h = hal.component('mill-helper')
 h.newpin('ask-home-z', hal.HAL_BIT, hal.HAL_IN)     # button
 h.newpin('probe', hal.HAL_BIT, hal.HAL_IN)          # button
-h.newpin('done', hal.HAL_BIT, hal.HAL_IN)           # from probe_z.ngc: it touched
-h.newpin('height', hal.HAL_FLOAT, hal.HAL_IN)       # from probe_z.ngc: how far Z is above the touch now
+h.newpin('done', hal.HAL_BIT, hal.HAL_IN)           # from the macro: it touched
+h.newpin('height', hal.HAL_FLOAT, hal.HAL_IN)       # from the macro: where we are now, seen from the touch
 h.newpin('listen', hal.HAL_BIT, hal.HAL_OUT)        # LinuxCNC ignores the probe except while this is on
-h.newpin('home-z', hal.HAL_FLOAT, hal.HAL_OUT)
-h.newpin('result', hal.HAL_S32, hal.HAL_OUT)        # counts up when Z was homed. For the tests
+for a in AXES:
+    h.newpin('home-' + a, hal.HAL_FLOAT, hal.HAL_OUT)
+for a in 'xy':
+    h.newpin('motor-' + a, hal.HAL_FLOAT, hal.HAL_IN)           # position of the motor, whatever it's called
+    for side in SIDES:
+        h.newpin('probe-%s-%s' % (a, side), hal.HAL_BIT, hal.HAL_IN)        # button, stays pressed
+        h.newpin('release-%s-%s' % (a, side), hal.HAL_BIT, hal.HAL_OUT)     # lets it out again
+h.newpin('result', hal.HAL_S32, hal.HAL_OUT)        # counts up when we homed. For the tests
 
 root = Tkinter.Tk(className='mill-helper')
 root.withdraw()
@@ -77,29 +89,36 @@ def ready():
     return False
 
 
-def home_z(number):
-    """Calls the place where Z is now 'number'"""
-    if not LOWEST < number < HIGHEST:
-        return say('Z has to be between %g and %g. Nothing changed.' % (LOWEST, HIGHEST))
-    h['home-z'] = number
-    time.sleep(0.3)             # LinuxCNC looks every 10 ms
+def home(numbers):
+    """Calls the place where we are now numbers[axis], for each axis in it"""
+    for j, number in numbers.items():
+        if not LIMITS[j][0] < number < LIMITS[j][1]:
+            return say('%s has to be between %g and %g. Nothing changed.' % (AXES[j].upper(), LIMITS[j][0], LIMITS[j][1]))
     try:
+        for j in numbers:
+            h['home-' + AXES[j]] = numbers[j]
+        time.sleep(0.05)            # LinuxCNC looks every 10 ms
         good = mode(linuxcnc.MODE_MANUAL)
         c.teleop_enable(0)
         c.wait_complete(2)
-        c.home(Z)
-        time.sleep(0.3)
-        good = good and until(lambda: s.homed[Z] and not s.joint[Z]['homing'], 5)
-        good = good and abs(s.joint_position[Z] - number) < 0.001
+        for j in numbers:
+            c.home(j)
+            c.wait_complete(2)
+        time.sleep(0.05)
+        good = good and until(lambda: all(s.homed[j] and not s.joint[j]['homing'] and
+                                          abs(s.joint_position[j] - numbers[j]) < 0.001 for j in numbers), 3)
     finally:
-        h['home-z'] = 0
+        for j in numbers:
+            h['home-' + AXES[j]] = 0
     if not good:
-        return say('Homing Z did not work. Check Z before you go on!')
-    if s.g5x_offset[Z] or s.g92_offset[Z]:      # left by a touch-off. We only use machine coordinates
-        mdi('G10 L2 P0 Z0')
-        mdi('G92.1')
-    mode(linuxcnc.MODE_MANUAL)
+        names = ' and '.join(AXES[j].upper() for j in sorted(numbers))
+        return say('Homing %s did not work. Check %s before you go on!' % (names, names))
     s.poll()
+    if any(s.g5x_offset[j] or s.g92_offset[j] for j in numbers):    # left by a touch-off. We only use machine coordinates
+        mdi('G10 L2 P0 ' + ' '.join(AXES[j].upper() + '0' for j in numbers))
+        mdi('G92.1')
+        mode(linuxcnc.MODE_MANUAL)
+        s.poll()
     if all(s.homed[:s.joints]):
         c.teleop_enable(1)
     h['result'] += 1
@@ -110,30 +129,92 @@ def ask_home_z():
         return
     number = tkSimpleDialog.askfloat('Home Z', 'Z stays where it is.\nWhat should this height be called?', parent=root)
     if number is not None and ready():
-        home_z(number)
+        home({Z: number})
 
 
-def probe():
+def touch(macro):
+    """Runs a probing macro. Returns where we are now, seen from the touch, or None"""
     if not ready():
         return
+    if s.spindle[0]['enabled']:
+        return say('Switch the spindle off first.')
     if not mdi('M65 P1') or not until(lambda: not h['done'], 1):
         return say('Could not start. Nothing changed.')
     h['listen'] = True
     try:
-        touched = mdi('o<probe_z> call', 120) and h['done']
+        touched = mdi(macro, 120) and h['done']
     finally:
         h['listen'] = False
-    height = h['height']
+    distance = h['height']
     s.poll()
-    if s.task_state == linuxcnc.STATE_ON:       # also after Esc: back to normal, and no relative moves
-        for code in ('M65 P0', 'M65 P1', 'G90'):
-            mdi(code)
+    if s.task_state == linuxcnc.STATE_ON:
+        if not touched:
+            mdi('G90')          # the macro stopped halfway, in relative moves
         mode(linuxcnc.MODE_MANUAL)
     if not touched:
-        return say('The probe did not finish. Z keeps its old numbers.')
-    home_z(PLATE + height)
+        return say('The probe did not finish. All numbers stay as they were.')
+    return distance
 
 
+def probe_z():
+    height = touch('o<probe_z> call')
+    if height is not None:
+        home({Z: PLATE + height})
+
+
+sides = {}          # (axis, side): motor position of the touch
+SIDE_BUTTONS = [(j, side) for j in (X, Y) for side in SIDES]
+
+
+def side_pin(what, j, side):
+    return '%s-%s-%s' % (what, AXES[j], side)
+
+
+def release(*which):
+    """Forgets these sides, and their buttons come out again"""
+    for b in which:
+        sides.pop(b, None)
+    which = [b for b in which if h[side_pin('probe', *b)]]
+    for b in which:
+        h[side_pin('release', *b)] = True
+    until(lambda: not any(h[side_pin('probe', *b)] for b in which), 1)
+    for b in which:
+        h[side_pin('release', *b)] = False
+    if which:
+        time.sleep(0.25)        # the panel looks every 0.1 s
+
+
+def probe_side(j, side):
+    """The cube is found, and the button stays pressed. After the fourth one, the middle becomes 0"""
+    way = 1 if side == 'plus' else -1
+    distance = touch('o<probe_side> call [%d] [%d]' % (way * (j == X), way * (j == Y)))
+    if distance is not None:
+        sides[j, side] = h['motor-' + AXES[j]] - distance
+    # the failed one, and whatever was pressed meanwhile: nobody put the cube there yet
+    release(*[b for b in SIDE_BUTTONS if b not in sides])
+    if len(sides) < 4:
+        return
+    low, high = [[sides[j, side] for j in (X, Y)] for side in SIDES]
+    for j in (X, Y):
+        if low[j] >= high[j]:
+            release(*[b for b in SIDE_BUTTONS if b[0] == j])
+            return say('The two %s sides are the wrong way around. Nothing changed. Do both again.' % AXES[j].upper())
+    home(dict((j, h['motor-' + AXES[j]] - (low[j] + high[j]) / 2) for j in (X, Y)))
+    release(*SIDE_BUTTONS)
+
+
+def look_at_sides():
+    if sides and s.task_state != linuxcnc.STATE_ON:     # the motors have no power: they could have moved
+        release(*SIDE_BUTTONS)
+    for b in SIDE_BUTTONS:
+        on = h[side_pin('probe', *b)]
+        if on and b not in sides:
+            return probe_side(*b)
+        if not on:
+            sides.pop(b, None)      # he let it out again: forget this side
+
+
+buttons = [('ask-home-z', ask_home_z), ('probe', probe_z)]
 before = {}
 
 
@@ -144,9 +225,11 @@ def pressed(pin):
 
 def look():
     try:
-        for pin, action in (('ask-home-z', ask_home_z), ('probe', probe)):
+        s.poll()
+        for pin, action in buttons:
             if pressed(pin):
                 action()
+        look_at_sides()
     except linuxcnc.error as e:
         print(e)
     root.after(50, look)

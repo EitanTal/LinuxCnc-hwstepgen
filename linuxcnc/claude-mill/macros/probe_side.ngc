@@ -1,0 +1,21 @@
+o<probe_side> sub
+(Moves sideways until the bit touches the cube, then back a little. Changes no coordinates: mill-helper.py does the rest)
+(#1: X direction, #2: Y direction. One of them is 1 or -1, the other 0)
+#<Speed> = 500     (mm/min)
+#<Range> = 50      (mm, gives up when it hasn't touched after this)
+#<Back>  = 3.0     (mm, back from the cube afterwards)
+(Only one touch: the cube stands loose, so the touch moves it a little)
+
+G21
+M65 P0                  (listen to the probe)
+G91
+G38.2 X[#1 * #<Range>] Y[#2 * #<Range>] F#<Speed>
+
+M64 P0                  (ignore the probe, or we can't move back)
+G4 P0.1
+G1 X[0 - #1 * #<Back>] Y[0 - #2 * #<Back>] F1000
+G90
+M68 E0 Q[[#<_x> - #5061] * ABS[#1] + [#<_y> - #5062] * ABS[#2]] (where we are, seen from the touch)
+M64 P1                  (it worked)
+o<probe_side> endsub
+M2

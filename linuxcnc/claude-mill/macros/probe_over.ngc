@@ -1,0 +1,15 @@
+o<probe_over> sub
+(The bit stands beside the cube, lower than its top. Climbs over it, and touches its top with probe_z)
+(#1, #2: how far to the middle of the cube in X and Y)
+#<Up>     = 17     (mm. The cube is 15, and the bit is above the wood, so this always clears it)
+#<Travel> = 1500   (mm/min)
+
+G21
+M64 P0             (ignore the probe)
+G91
+G1 Z#<Up> F#<Travel>
+G1 X#1 Y#2
+G90
+o<probe_z> call
+o<probe_over> endsub
+M2

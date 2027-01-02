@@ -17,19 +17,30 @@ net probe-done   motion.digital-out-01 => mill-helper.done
 net probe-height motion.analog-out-00  => mill-helper.height
 net home-z       mill-helper.home-z => ini.2.home ini.2.home_offset
 
-# The center of the board: the cube at all four edges
+# The center of the board: the cube at the edges or in the corners
 net home-x       mill-helper.home-x => ini.0.home ini.0.home_offset
 net home-y       mill-helper.home-y => ini.1.home ini.1.home_offset
 net xpos-cmd     => mill-helper.motor-x
 net ypos-cmd     => mill-helper.motor-y
-net probe-x-minus  pyvcp.probe-x-minus => mill-helper.probe-x-minus
-net probe-x-plus   pyvcp.probe-x-plus  => mill-helper.probe-x-plus
-net probe-y-minus  pyvcp.probe-y-minus => mill-helper.probe-y-minus
-net probe-y-plus   pyvcp.probe-y-plus  => mill-helper.probe-y-plus
+net then-z       pyvcp.then-z => mill-helper.then-z
+net then-z-flip  mill-helper.then-z-flip => pyvcp.then-z.changepin
+net probe-height-y motion.analog-out-01 => mill-helper.height-y
+net probe-x-minus-y-plus pyvcp.probe-x-minus-y-plus => mill-helper.probe-x-minus-y-plus
+net probe-y-plus pyvcp.probe-y-plus => mill-helper.probe-y-plus
+net probe-x-plus-y-plus pyvcp.probe-x-plus-y-plus => mill-helper.probe-x-plus-y-plus
+net probe-x-minus pyvcp.probe-x-minus => mill-helper.probe-x-minus
+net probe-x-plus pyvcp.probe-x-plus => mill-helper.probe-x-plus
+net probe-x-minus-y-minus pyvcp.probe-x-minus-y-minus => mill-helper.probe-x-minus-y-minus
+net probe-y-minus pyvcp.probe-y-minus => mill-helper.probe-y-minus
+net probe-x-plus-y-minus pyvcp.probe-x-plus-y-minus => mill-helper.probe-x-plus-y-minus
+net release-x-minus-y-plus mill-helper.release-x-minus-y-plus => pyvcp.probe-x-minus-y-plus.changepin
+net release-y-plus mill-helper.release-y-plus => pyvcp.probe-y-plus.changepin
+net release-x-plus-y-plus mill-helper.release-x-plus-y-plus => pyvcp.probe-x-plus-y-plus.changepin
 net release-x-minus mill-helper.release-x-minus => pyvcp.probe-x-minus.changepin
 net release-x-plus mill-helper.release-x-plus => pyvcp.probe-x-plus.changepin
+net release-x-minus-y-minus mill-helper.release-x-minus-y-minus => pyvcp.probe-x-minus-y-minus.changepin
 net release-y-minus mill-helper.release-y-minus => pyvcp.probe-y-minus.changepin
-net release-y-plus mill-helper.release-y-plus => pyvcp.probe-y-plus.changepin
+net release-x-plus-y-minus mill-helper.release-x-plus-y-minus => pyvcp.probe-x-plus-y-minus.changepin
 
 # Run time and idle time. prog-running is TRUE while the program is idle
 net prog-running    halui.program.is-idle => not.2.in time.1.start

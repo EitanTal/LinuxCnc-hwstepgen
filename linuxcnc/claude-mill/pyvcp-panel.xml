@@ -25,11 +25,12 @@
 <labelframe text="Center"><font>("Helvetica",10)</font><relief>GROOVE</relief><bd>2</bd>
 <!-- each button is where the cube stands, seen from the bit. It stays pressed once the cube is found -->
 <image name="cube" file="icons/cube.png"/><image name="center" file="icons/center.png"/>
-<table flexible_columns="[1,3]" uniform_columns="aba">
+<table flexible_columns="[1,2,3]" uniform_columns="aaa">
 <tablesticky sticky=""/>
-<tablerow/><label text=""/><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-y-plus"</halpin></checkbutton>
+<tablerow/><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-x-minus-y-plus"</halpin></checkbutton><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-y-plus"</halpin></checkbutton><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-x-plus-y-plus"</halpin></checkbutton>
 <tablerow/><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-x-minus"</halpin></checkbutton><label image="center"/><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-x-plus"</halpin></checkbutton>
-<tablerow/><label text=""/><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-y-minus"</halpin></checkbutton>
+<tablerow/><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-x-minus-y-minus"</halpin></checkbutton><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-y-minus"</halpin></checkbutton><checkbutton image="cube" indicatoron="0" selectcolor="#a8d8a8"><halpin>"probe-x-plus-y-minus"</halpin></checkbutton>
 </table>
+<checkbutton><halpin>"then-z"</halpin><text>"Find the Z right after (!)"</text><font>("Helvetica",11)</font></checkbutton>
 </labelframe>
 </vbox></pyvcp>

@@ -15,7 +15,8 @@ M64 P0                  (ignore the probe, or we can't move back)
 G4 P0.1
 G1 X[0 - #1 * #<Back>] Y[0 - #2 * #<Back>] F1000
 G90
-M68 E0 Q[[#<_x> - #5061] * ABS[#1] + [#<_y> - #5062] * ABS[#2]] (where we are, seen from the touch)
+M68 E0 Q[#<_x> - #5061] (where we are, seen from the touch. Only the probed axis counts)
+M68 E1 Q[#<_y> - #5062]
 M64 P1                  (it worked)
 o<probe_side> endsub
 M2

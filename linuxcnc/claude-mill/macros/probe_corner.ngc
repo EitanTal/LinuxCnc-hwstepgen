@@ -1,0 +1,124 @@
+o<probe_corner> sub
+(The cube stands in a corner of the board. Finds its two inner sides, wherever the bit starts on the inside)
+(#1: X direction, #2: Y direction, both 1 or -1. #3: the cube's width)
+#<Feel>   = 500                 (mm/min, when it will probably touch)
+#<Gentle> = 300                 (mm/min, short touches: less push)
+#<Look>   = 1000                (mm/min, when it will probably not touch)
+#<Travel> = 1500                (mm/min, where nothing can be)
+#<Reach>  = 25                  (mm, how far it searches in X and in Y)
+#<Back>   = 3
+#<Over>   = [#3 / 2 + 1.5]      (from a touch to about the middle of the cube)
+#<Clear>  = [#3 + 13]           (past the whole cube, for any bit up to 12 mm)
+
+G21
+M64 P0
+G90
+#<_pc_x0> = #<_x>
+#<_pc_y0> = #<_y>
+#<_pc_dx> = #1
+#<_pc_dy> = #2
+#<_pc_swap> = 0
+
+(Search: diagonally. Nothing: back, then straight in X, then straight in Y)
+o<probe_goto> call [#<Reach>] [#<Reach>] [#<Feel>] [1]
+o100 if [#<_pc_hit> EQ 0]
+  o<probe_goto> call [0] [0] [#<Travel>] [1]
+  o<probe_goto> call [#<Reach>] [0] [#<Feel>] [1]
+  o110 if [#<_pc_hit> EQ 0]
+    o<probe_goto> call [0] [0] [#<Travel>] [1]
+    o<probe_goto> call [0] [#<Reach>] [#<Feel>] [1]
+  o110 endif
+o100 endif
+#<ok> = #<_pc_hit>
+
+o200 if [#<ok> EQ 1]
+  (Which side did we touch? Feel for it straight in X, then straight in Y)
+  #<pu> = #<_pc_u>
+  #<pv> = #<_pc_v>
+  #<side> = 0                   (0: the cube's corner, 1: the side in X, 2: the side in Y)
+  o<probe_goto> call [#<pu> - #<Back>] [#<pv> - #<Back>] [#<Travel>] [0]
+  o<probe_goto> call [#<pu> + 2] [#<pv> - #<Back>] [#<Gentle>] [1]
+  o210 if [#<_pc_hit> EQ 1]
+    #<side> = 1
+    o<probe_goto> call [#<pu> - #<Back>] [#<pv> - #<Back>] [#<Travel>] [0]
+  o210 else
+    o<probe_goto> call [#<pu> - #<Back>] [#<pv> - #<Back>] [#<Travel>] [1]
+    o<probe_goto> call [#<pu> - #<Back>] [#<pv> + 2] [#<Gentle>] [1]
+    o220 if [#<_pc_hit> EQ 1]
+      #<side> = 2
+    o220 endif
+    o<probe_goto> call [#<pu> - #<Back>] [#<pv> - #<Back>] [#<Travel>] [0]
+  o210 endif
+
+  (From here on u is the direction of the side we touched, and v goes along it)
+  o230 if [#<side> EQ 2]
+    #<_pc_swap> = 1
+    #<t> = #<pu>
+    #<pu> = #<pv>
+    #<pv> = #<t>
+  o230 endif
+
+  (Past the end of that side, then to the middle of the other one. Feeling, in case we are not past it yet)
+  o240 if [#<side> EQ 0]
+    #<v> = [#<pv> - 9]
+  o240 else
+    #<v> = [#<pv> - #<Back>]
+    o250 if [#<v> GT 0]
+      #<v> = 0                  (the height where we started)
+    o250 endif
+  o240 endif
+  o<probe_goto> call [#<pu> - #<Back>] [#<v>] [#<Travel>] [0]
+  o<probe_goto> call [#<pu> + #<Over>] [#<v>] [#<Look>] [1]
+  o260 if [#<_pc_hit> EQ 1]
+    #<v> = [#<pv> - #<Clear>]
+    o<probe_goto> call [#<pu> - #<Back>] [#<v> + #<Clear> - #<Back>] [#<Travel>] [0]
+    o<probe_goto> call [#<pu> - #<Back>] [#<v>] [#<Travel>] [0]
+    o<probe_goto> call [#<pu> + #<Over>] [#<v>] [#<Look>] [1]
+    o270 if [#<_pc_hit> EQ 1]
+      #<ok> = 0                 (still beside it: the cube is bigger than we think)
+    o270 endif
+  o260 endif
+o200 endif
+
+o300 if [#<ok> EQ 1]
+  o<probe_goto> call [#<pu> + #<Over>] [#<pv> + 4] [#<Feel>] [1]
+  #<ok> = #<_pc_hit>
+o300 endif
+
+o400 if [#<ok> EQ 1]
+  (Every touch pushes the cube a little further, and a graze is too far too. So the nearest touch counts)
+  #<tu> = #<pu>
+  #<tv> = #<pv>
+  o410 if [#<_pc_v> LT #<tv>]
+    #<tv> = #<_pc_v>
+  o410 endif
+  o<probe_goto> call [#<pu> + #<Over>] [#<tv> - #<Back>] [#<Travel>] [0]
+  #<fromU> = [#<pu> + #<Over>]
+  #<fromV> = [#<tv> - #<Back>]
+  o420 if [[#<pv> - #<tv>] LT 8]
+    (The first touch was near the cube's corner, maybe a graze. Touch that side again, in the middle)
+    o<probe_goto> call [#<pu> - 8] [#<tv> - #<Back>] [#<Travel>] [0]
+    o<probe_goto> call [#<pu> - 8] [#<tv> + #<Over>] [#<Travel>] [0]
+    o<probe_goto> call [#<pu> + 4] [#<tv> + #<Over>] [#<Feel>] [1]
+    #<ok> = #<_pc_hit>
+    o430 if [[#<ok> EQ 1] AND [#<_pc_u> LT #<tu>]]
+      #<tu> = #<_pc_u>
+    o430 endif
+    o<probe_goto> call [#<tu> - #<Back>] [#<tv> + #<Over>] [#<Travel>] [0]
+    #<fromU> = [#<tu> - #<Back>]
+    #<fromV> = [#<tv> + #<Over>]
+  o420 endif
+o400 endif
+
+o500 if [#<ok> EQ 1]            (where we are, seen from the touches)
+  o510 if [#<_pc_swap> EQ 1]
+    M68 E0 Q[[#<fromV> - #<tv>] * #1]
+    M68 E1 Q[[#<fromU> - #<tu>] * #2]
+  o510 else
+    M68 E0 Q[[#<fromU> - #<tu>] * #1]
+    M68 E1 Q[[#<fromV> - #<tv>] * #2]
+  o510 endif
+  M64 P1                        (it worked)
+o500 endif
+o<probe_corner> endsub
+M2

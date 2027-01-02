@@ -1,0 +1,32 @@
+o<probe_goto> sub
+(One move for probe_corner. #1, #2: where to, seen from the start of the search, positive towards the cube)
+(#3: mm/min. #4: 1 to feel for the cube on the way. Then #<_pc_hit> says if it touched, and #<_pc_u>, #<_pc_v> where)
+(With #<_pc_swap> on, #1 is Y and #2 is X)
+o10 if [#<_pc_swap> EQ 1]
+  #<x> = [#<_pc_x0> + #<_pc_dx> * #2]
+  #<y> = [#<_pc_y0> + #<_pc_dy> * #1]
+o10 else
+  #<x> = [#<_pc_x0> + #<_pc_dx> * #1]
+  #<y> = [#<_pc_y0> + #<_pc_dy> * #2]
+o10 endif
+#<_pc_hit> = 0
+o20 if [#4 EQ 1]
+  M65 P0                (listen to the probe)
+  G38.3 X#<x> Y#<y> F#3
+  M64 P0                (ignore the probe)
+  G4 P0.05
+  #<_pc_hit> = #5070
+  #<a> = [[#5061 - #<_pc_x0>] * #<_pc_dx>]
+  #<b> = [[#5062 - #<_pc_y0>] * #<_pc_dy>]
+  o30 if [#<_pc_swap> EQ 1]
+    #<_pc_u> = #<b>
+    #<_pc_v> = #<a>
+  o30 else
+    #<_pc_u> = #<a>
+    #<_pc_v> = #<b>
+  o30 endif
+o20 else
+  G1 X#<x> Y#<y> F#3
+o20 endif
+o<probe_goto> endsub
+M2
